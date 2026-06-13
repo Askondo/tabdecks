@@ -9,13 +9,40 @@ export interface GridSnapshot {
 }
 
 export interface PllConfig {
-  /** Proportional gain: rate correction per beat of phase error. */
+  /** Proportional gain: fractional rate correction per beat of phase error. */
   kP: number;
+  /** Integral gain: accumulates errLp each tick → drives steady-state phase
+   *  error to zero so a constant grid-BPM mismatch doesn't leave a drift. */
+  kI: number;
+  /** One-pole coefficient (0..1) low-passing the phase error each tick —
+   *  rejects status jitter so the rate doesn't hunt. */
+  errLp: number;
+  /** Anti-windup clamp on the integral term (fractional rate). */
+  integralClamp: number;
   /** Max deviation of the final rate from 1.0 (vinyl-style pitch limit). */
   maxDev: number;
 }
 
-export const DEFAULT_PLL: PllConfig = { kP: 0.5, maxDev: 0.08 };
+// A damped PI loop filter: proportional pulls phase in, integral removes the
+// steady-state offset from grid-BPM mismatch, the error low-pass rejects jitter.
+// No deadband / slew — those caused the limit-cycle "ramping up and down".
+export const DEFAULT_PLL: PllConfig = {
+  kP: 0.6,
+  kI: 0.02,
+  errLp: 0.45,
+  integralClamp: 0.08,
+  maxDev: 0.08,
+};
+
+/** Per-deck loop-filter state. Reset on (dis)engage and after a phase snap. */
+export interface PllState {
+  integral: number;
+  errLp: number;
+}
+
+export function initPllState(): PllState {
+  return { integral: 0, errLp: 0 };
+}
 
 /** Fractional beat phase [0,1) of an absolute playhead position. */
 export function phaseOf(pos: number, grid: GridSnapshot, sampleRate: number): number {
@@ -30,6 +57,15 @@ export function phaseError(masterPhase: number, deckPhase: number): number {
   if (e >= 0.5) e -= 1;
   if (e < -0.5) e += 1;
   return e;
+}
+
+/**
+ * Seek offset (samples) that snaps a deck's playhead so its beat phase matches
+ * the master's now. Takes the shortest signed direction (≤ half a beat either
+ * way). Pure — unit-tested directly.
+ */
+export function phaseSnapOffset(masterPhase: number, deckPhase: number, deckPeriod: number): number {
+  return phaseError(masterPhase, deckPhase) * deckPeriod;
 }
 
 export interface SyncInput {
@@ -54,22 +90,33 @@ export interface SyncOutput {
 }
 
 /**
- * One PLL step: rate = ratio · (1 + kP · phaseError), clamped to 1 ± maxDev.
- * The audible deck BPM is grid BPM × rate, so matching tempo means
- * rate = (masterBpm · masterRate) / deckBpm; the phase term then pulls the
- * beats into alignment and holds them there.
+ * One PLL step (stateful, damped PI). The audible deck BPM is grid BPM × rate,
+ * so matching tempo means rate ≈ (masterBpm · masterRate) / deckBpm = ratio;
+ * the proportional term pulls phase in, the integral removes the steady-state
+ * offset from any grid-BPM mismatch, and the error low-pass rejects jitter.
+ * `state` is mutated in place. Result rate clamped to 1 ± maxDev.
  */
-export function syncRate(input: SyncInput, cfg: PllConfig = DEFAULT_PLL): SyncOutput {
+export function pllStep(
+  state: PllState,
+  input: SyncInput,
+  cfg: PllConfig = DEFAULT_PLL,
+): SyncOutput {
   const audibleMasterBpm = input.masterGrid.bpm * input.masterRate;
   const ratio = audibleMasterBpm / input.deckGrid.bpm;
   const errorBeats = phaseError(
     phaseOf(input.masterPos, input.masterGrid, input.sampleRate),
     phaseOf(input.deckPos, input.deckGrid, input.sampleRate),
   );
-  const raw = ratio * (1 + cfg.kP * errorBeats);
+  // Low-pass the phase error (jitter rejection), then PI.
+  state.errLp += cfg.errLp * (errorBeats - state.errLp);
+  state.integral = Math.min(
+    cfg.integralClamp,
+    Math.max(-cfg.integralClamp, state.integral + cfg.kI * state.errLp),
+  );
+  const dev = cfg.kP * state.errLp + state.integral;
   const lo = 1 - cfg.maxDev;
   const hi = 1 + cfg.maxDev;
-  const rate = Math.min(hi, Math.max(lo, raw));
+  const rate = Math.min(hi, Math.max(lo, ratio * (1 + dev)));
   return {
     rate,
     errorBeats,

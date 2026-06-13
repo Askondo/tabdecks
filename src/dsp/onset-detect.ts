@@ -43,7 +43,17 @@ export class OnsetDetector {
   private prevMid = 0;
   private prevHigh = 0;
 
+  // Slow running flux mean for the adaptive threshold.
+  private fluxAvg = 0;
+  /** One-pole coefficient for the ~1.5 s running average, at the hop rate. */
+  private readonly avgK: number;
+
   private readonly frames: number[] = [];
+  // Per-hop band RMS (low/mid/high), parallel to `frames` — drives the color
+  // heat-map waveform. Pushed in lockstep with the flux frame.
+  private readonly bandLow: number[] = [];
+  private readonly bandMid: number[] = [];
+  private readonly bandHigh: number[] = [];
 
   constructor(readonly sampleRate: number) {
     this.low1 = new OnePole(sampleRate, 150);
@@ -51,6 +61,8 @@ export class OnsetDetector {
     this.mid1 = new OnePole(sampleRate, 2000);
     this.mid2 = new OnePole(sampleRate, 2000);
     this.hiSplit = new OnePole(sampleRate, 5000);
+    const frameRate = sampleRate / ONSET_HOP;
+    this.avgK = 1 - Math.exp(-1 / (1.5 * frameRate));
   }
 
   /** Feed mono samples; completed hop frames accumulate internally. */
@@ -76,17 +88,40 @@ export class OnsetDetector {
     const high = Math.sqrt(this.eHigh / ONSET_HOP);
 
     // Positive flux only — onsets are rises; decays carry no beat info.
-    const flux =
+    const raw =
       2.0 * Math.max(0, low - this.prevLow) +
       1.0 * Math.max(0, mid - this.prevMid) +
       1.5 * Math.max(0, high - this.prevHigh);
 
+    // Adaptive threshold: subtract a slow running mean of the flux and rectify.
+    // Only prominent rises survive; in quiet passages the bar drops so soft
+    // onsets still register, while a steady noise floor is suppressed.
+    this.fluxAvg += this.avgK * (raw - this.fluxAvg);
+    const flux = Math.max(0, raw - this.fluxAvg);
+
     this.frames.push(flux);
+    this.bandLow.push(low);
+    this.bandMid.push(mid);
+    this.bandHigh.push(high);
     this.prevLow = low;
     this.prevMid = mid;
     this.prevHigh = high;
     this.eLow = this.eMid = this.eHigh = 0;
     this.fill = 0;
+  }
+
+  /** Returns and clears the per-hop band RMS frames (parallel to drainFrames,
+   *  same count + indexing) for the color heat-map. */
+  drainBands(): { low: Float32Array; mid: Float32Array; high: Float32Array } {
+    const out = {
+      low: Float32Array.from(this.bandLow),
+      mid: Float32Array.from(this.bandMid),
+      high: Float32Array.from(this.bandHigh),
+    };
+    this.bandLow.length = 0;
+    this.bandMid.length = 0;
+    this.bandHigh.length = 0;
+    return out;
   }
 
   /** Returns and clears completed envelope frames. */

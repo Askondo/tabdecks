@@ -18,15 +18,21 @@
 </script>
 
 <div class="link">
-  <button class="enable" class:on={link.enabled} onclick={() => bridge.toggleLink()}>
+  <button
+    class="enable"
+    class:on={link.enabled}
+    onclick={() => bridge.toggleLink()}
+    title="Ableton Link — syncs tempo and beat phase only. Audio is never sent over Link; route audio with a virtual audio device if you need it in another app."
+  >
     <span class="dot" style="background:{dotColor}"></span>
     LINK
   </button>
 
   {#if link.enabled}
     {#if link.bridge === 'connected'}
-      <span class="stat">{link.peers} peer{link.peers === 1 ? '' : 's'}</span>
+      <span class="stat">{link.peers} tempo peer{link.peers === 1 ? '' : 's'}</span>
       <span class="stat bpm">{link.bpm.toFixed(1)} BPM</span>
+      <span class="stat note" title="Link carries tempo + beat phase only — no audio">tempo · no audio</span>
       <button
         class="master"
         class:on={isMaster}
@@ -94,6 +100,10 @@
   .stat.bpm {
     color: #c9cde0;
     font-weight: 600;
+  }
+  .stat.note {
+    color: #6b7088;
+    font-style: italic;
   }
   .msg {
     color: #f59e0b;

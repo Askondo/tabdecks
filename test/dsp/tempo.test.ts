@@ -103,4 +103,36 @@ describe('TempoInducer accuracy', () => {
   it('returns null on silence', () => {
     expect(induce(new Float32Array(SR * 15))).toBeNull();
   });
+
+  it('detects a rhythmical gap (drop) and re-locks fast afterwards', () => {
+    const det = new OnsetDetector(SR);
+    const ind = new TempoInducer(FRAME_RATE);
+    let frame = 0;
+    let gapEnded = false;
+    const feed = (audio: Float32Array) => {
+      for (let i = 0; i < audio.length; i += 128) {
+        det.process(audio.subarray(i, Math.min(i + 128, audio.length)));
+        const frames = det.drainFrames();
+        if (frames.length) {
+          ind.addFrames(frames, frame);
+          frame += frames.length;
+          if (ind.consumeGapEnded()) gapEnded = true;
+        }
+      }
+    };
+
+    feed(synth(8, 128, { hats: true }));
+    expect(ind.estimate()).not.toBeNull(); // locked
+
+    feed(new Float32Array(SR * 3)); // 3 s breakdown — no onsets
+    expect(ind.inRhythmicalGap).toBe(true);
+
+    feed(synth(3, 128, { hats: true })); // beat returns
+    expect(gapEnded).toBe(true); // gap-end was detected (window cleared)
+
+    // Re-locks from only ~3 s of fresh post-gap onsets (not the full 12 s window).
+    const after = ind.estimate();
+    expect(after).not.toBeNull();
+    expect(Math.abs(after!.bpm - 128) / 128).toBeLessThan(0.01);
+  });
 });

@@ -67,7 +67,7 @@ flowchart TB
     FADER -.-> AN[deckAnalyser tap]
     XF --> MG[masterGain]
     XF2[other deck xfadeGain] --> MG
-    MG --> LIM["limiter (DynamicsCompressor<br/>-1 dB, ratio 20)"] --> MAN[masterAnalyser] --> DEST[destination]
+    MG --> LIM["soft-clip (WaveShaper<br/>~-1.4 dB knee, zero latency)"] --> MAN[masterAnalyser] --> DEST[destination]
 ```
 
 Rules:

@@ -33,6 +33,12 @@
     if (Number.isFinite(v) && v >= 30 && v <= 300) bridge.setManualBpm(deck, v);
   }
 
+  // One beat in ms (for the coarse onset nudge); 0 when no grid.
+  const beatMs = $derived(grid.bpm ? 60000 / grid.bpm : 0);
+  // Current playing tempo = detected BPM × playback rate (sync/varispeed).
+  const effectiveBpm = $derived(grid.bpm !== null ? grid.bpm * t.rate : null);
+  const rateShifted = $derived(effectiveBpm !== null && Math.abs(t.rate - 1) > 1e-3);
+
   const confColor = $derived(
     grid.source === 'manual' ? '#facc15' : grid.confidence > 0.5 ? '#4ade80' : grid.confidence > 0.2 ? '#f59e0b' : '#6b7088',
   );
@@ -55,19 +61,27 @@
       }}
     />
   {:else}
-    <button class="value" ondblclick={startEdit} title="Double-click to set BPM manually">
+    <button class="value" ondblclick={startEdit} title="Detected BPM — double-click to set manually">
       {grid.bpm ? grid.bpm.toFixed(1) : '—'}
     </button>
+    {#if rateShifted}
+      <span class="current" title="Current playing tempo (detected × rate)">→ {effectiveBpm!.toFixed(1)}</span>
+    {/if}
   {/if}
   <span class="conf" style="background:{confColor}" title="Grid confidence ({grid.source})"></span>
+  {#if grid.phraseBars}
+    <span class="phrase" title="Detected phrase length (bars)">{grid.phraseBars}b</span>
+  {/if}
 
   <button class="mini" onclick={() => bridge.tapTempo(deck)} title="Tap tempo">TAP</button>
   {#if grid.source === 'manual'}
     <button class="mini" onclick={() => bridge.clearManualBpm(deck)} title="Back to auto detection">AUTO</button>
   {/if}
-  <span class="nudge">
-    <button class="mini" onclick={() => bridge.nudgeGrid(deck, -10)} title="Grid earlier 10 ms">◀</button>
-    <button class="mini" onclick={() => bridge.nudgeGrid(deck, 10)} title="Grid later 10 ms">▶</button>
+  <span class="nudge" title="Nudge the onset/grid: ◀▶ fine (10 ms), ◀◀▶▶ a whole beat">
+    <button class="mini" onclick={() => bridge.nudgeGrid(deck, -beatMs)} disabled={!beatMs} title="Onset back one beat">◀◀</button>
+    <button class="mini" onclick={() => bridge.nudgeGrid(deck, -10)} title="Onset earlier 10 ms">◀</button>
+    <button class="mini" onclick={() => bridge.nudgeGrid(deck, 10)} title="Onset later 10 ms">▶</button>
+    <button class="mini" onclick={() => bridge.nudgeGrid(deck, beatMs)} disabled={!beatMs} title="Onset forward one beat">▶▶</button>
   </span>
 </div>
 
@@ -109,6 +123,19 @@
     color: #e8e8ee;
     font-size: 13px;
     padding: 2px 4px;
+  }
+  .current {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #67e8f9;
+  }
+  .phrase {
+    font-size: 9px;
+    color: #9aa0b4;
+    border: 1px solid #343442;
+    border-radius: 3px;
+    padding: 1px 3px;
   }
   .conf {
     width: 6px;

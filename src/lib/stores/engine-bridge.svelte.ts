@@ -2,6 +2,8 @@ import { getFxDescriptor } from '@/audio/fx/registry';
 import type { AudioEngine } from '@/audio/engine';
 import type { LinkState } from '@/audio/link-client';
 import type { RoutingState } from '@/audio/routing';
+import type { XfAssign } from '@/audio/crossfader';
+import type { BandLevels } from '@/audio/transport';
 import type { BeatGridState } from '@/audio/beatgrid';
 import type { DeckPublicState } from '@/audio/deck';
 import type { EqBand } from '@/audio/eq';
@@ -94,10 +96,11 @@ export class EngineBridge {
     B: initialTransport(),
   });
   grids = $state<Record<DeckId, BeatGridState>>({
-    A: { bpm: null, anchor: null, confidence: 0, source: 'auto' },
-    B: { bpm: null, anchor: null, confidence: 0, source: 'auto' },
+    A: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null },
+    B: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null },
   });
   crossfade = $state(0.5);
+  xfAssign = $state<Record<DeckId, XfAssign>>({ A: 'A', B: 'B' });
   master = $state(1);
   needsResume = $state(false);
   lastError = $state('');
@@ -141,6 +144,9 @@ export class EngineBridge {
       t.trackEnd = status.trackEnd;
       t.braking = status.gesture === 'brake';
       t.stuttering = status.gesture === 'stutter';
+      // Reflect the actual playback rate (incl. PLL/sync corrections) so the
+      // Pitch dial moves with tempo adaptation, not just manual input.
+      t.rate = status.rate;
       t.pending = status.pending;
       t.loopStart = status.loopStart;
       t.loopEnd = status.loopEnd;
@@ -207,6 +213,10 @@ export class EngineBridge {
     this.engine.jumpLive(deck);
   }
 
+  beatJump(deck: DeckId, beats: number): void {
+    this.engine.beatJump(deck, beats);
+  }
+
   trackMark(deck: DeckId): void {
     this.engine.trackMark(deck);
   }
@@ -238,6 +248,10 @@ export class EngineBridge {
     return this.engine.peakBetween(deck, fromAbs, toAbs);
   }
 
+  bandBetween(deck: DeckId, fromAbs: number, toAbs: number): BandLevels {
+    return this.engine.bandBetween(deck, fromAbs, toAbs);
+  }
+
   sync = $state<{
     engaged: Record<DeckId, boolean>;
     master: DeckId | 'link';
@@ -258,8 +272,8 @@ export class EngineBridge {
     this.engine.setSyncMaster(master);
   }
 
-  alignPhase(deck: DeckId): void {
-    this.engine.alignPhase(deck);
+  phaseSnap(deck: DeckId): void {
+    this.engine.phaseSnap(deck);
   }
 
   link = $state<LinkState>({
@@ -394,6 +408,11 @@ export class EngineBridge {
   setCrossfade(x: number): void {
     this.crossfade = x;
     this.engine.setCrossfade(x);
+  }
+
+  setXfAssign(deck: DeckId, mode: XfAssign): void {
+    this.xfAssign[deck] = mode;
+    this.engine.setCrossfaderAssign(deck, mode);
   }
 
   setMaster(v: number): void {

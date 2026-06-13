@@ -30,8 +30,8 @@
   <button
     class="phasebtn"
     disabled={!hasGrid || isMaster}
-    onclick={() => bridge.alignPhase(deck)}
-    title="One-shot phase align to master"
+    onclick={() => bridge.phaseSnap(deck)}
+    title="Snap beats to the master now (hard phase align)"
   >
     PHASE
   </button>

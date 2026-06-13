@@ -11,7 +11,9 @@
   $effect(() => {
     const update = () => {
       const { base, output } = bridge.engine.latency;
-      latency = `latency ${((base + output) * 1000).toFixed(1)} ms`;
+      // Break it down: base = Web Audio processing, output = OS/device buffer
+      // (not app-reducible). Makes clear where the round-trip latency lives.
+      latency = `lat ${(base * 1000).toFixed(0)} + ${(output * 1000).toFixed(0)} ms (base+out)`;
     };
     update();
     const id = setInterval(update, 2000);

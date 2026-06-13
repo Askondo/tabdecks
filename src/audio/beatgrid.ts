@@ -8,6 +8,10 @@ export interface BeatGridState {
   /** 0..1; manual grids report 1. */
   confidence: number;
   source: 'auto' | 'manual';
+  /** Detected phrase length in bars (8/16/32), or null. */
+  phraseBars: number | null;
+  /** Beat-of-bar (0..3) carrying the downbeat, or null. */
+  downbeatOffset: number | null;
 }
 
 /**
@@ -26,6 +30,18 @@ export class BeatGrid {
   private source: 'auto' | 'manual' = 'auto';
   private taps: number[] = [];
 
+  /** Re-lock latch: a divergent tempo must persist before we adopt it. */
+  private candidateBpm: number | null = null;
+  private candidateSince = 0;
+
+  private phraseBars: number | null = null;
+  private downbeatOffset: number | null = null;
+
+  /** A different tempo must hold this long before the grid re-locks to it. */
+  private static readonly RELOCK_SECONDS = 5;
+  /** Tempos within this fraction are "the same". */
+  private static readonly SAME_TEMPO_TOL = 0.04;
+
   onChange: (() => void) | null = null;
 
   constructor(readonly sampleRate: number) {}
@@ -36,7 +52,17 @@ export class BeatGrid {
       anchor: this.anchor,
       confidence: this.source === 'manual' ? 1 : this.confidence,
       source: this.source,
+      phraseBars: this.phraseBars,
+      downbeatOffset: this.downbeatOffset,
     };
+  }
+
+  /** Store detected phrase length + downbeat (from src/dsp/phrase.ts). */
+  setPhrase(downbeatOffset: number, phraseBars: number): void {
+    if (this.downbeatOffset === downbeatOffset && this.phraseBars === phraseBars) return;
+    this.downbeatOffset = downbeatOffset;
+    this.phraseBars = phraseBars;
+    this.onChange?.();
   }
 
   /** Samples per beat, or null without a grid. */
@@ -46,7 +72,18 @@ export class BeatGrid {
 
   // ── Auto detection ───────────────────────────────────────────────────────
 
-  updateFromDetection(est: TempoEstimate): void {
+  /**
+   * Fold in a tempo estimate. `nowSample` is the current absolute sample (the
+   * live edge) — it drives the re-lock timer so a real tempo change is adopted
+   * but momentary mis-detections are ignored.
+   *
+   * - First lock: adopt immediately.
+   * - Within ±4% of the held tempo: stay locked (blend BPM, correct phase only
+   *   on audible drift) and clear any divergence candidate.
+   * - Beyond ±4%: only re-grid once a *consistent* divergent tempo has held for
+   *   RELOCK_SECONDS; otherwise keep the current grid steady.
+   */
+  updateFromDetection(est: TempoEstimate, nowSample: number): void {
     if (this.source === 'manual') return;
     if (est.confidence < 0.2) {
       this.confidence = Math.max(0, this.confidence - 0.1); // decay, keep grid
@@ -55,17 +92,38 @@ export class BeatGrid {
     }
 
     const newAnchor = est.anchorFrame * ONSET_HOP + ONSET_HOP / 2;
-    if (this.bpm !== null && Math.abs(est.bpm - this.bpm) / this.bpm < 0.04) {
+    const tol = BeatGrid.SAME_TEMPO_TOL;
+
+    if (this.bpm === null) {
+      // First lock.
+      this.bpm = est.bpm;
+      this.anchor = newAnchor;
+      this.confidence = est.confidence;
+      this.candidateBpm = null;
+    } else if (Math.abs(est.bpm - this.bpm) / this.bpm < tol) {
       // Same tempo: blend BPM; keep phase unless it drifted audibly.
       this.bpm = 0.8 * this.bpm + 0.2 * est.bpm;
       const period = this.beatSamples!;
       const phaseErr = this.phaseErrorSamples(newAnchor, period);
       if (Math.abs(phaseErr) > 0.03 * this.sampleRate) this.anchor = newAnchor;
-    } else {
+      this.confidence = est.confidence;
+      this.candidateBpm = null;
+    } else if (
+      this.candidateBpm === null ||
+      Math.abs(est.bpm - this.candidateBpm) / this.candidateBpm >= tol
+    ) {
+      // New / inconsistent divergent tempo — start (or restart) the timer.
+      this.candidateBpm = est.bpm;
+      this.candidateSince = nowSample;
+    } else if ((nowSample - this.candidateSince) / this.sampleRate >= BeatGrid.RELOCK_SECONDS) {
+      // The divergent tempo has held long enough — re-grid to it.
       this.bpm = est.bpm;
       this.anchor = newAnchor;
+      this.confidence = est.confidence;
+      this.candidateBpm = null;
     }
-    this.confidence = est.confidence;
+    // else: divergent but not yet sustained — hold the current grid steady.
+
     this.onChange?.();
   }
 
@@ -85,10 +143,15 @@ export class BeatGrid {
     this.onChange?.();
   }
 
-  /** Back to auto detection (grid kept until the next estimate). */
+  /** Back to auto detection — the grid resets so the next confident estimate
+   *  re-locks immediately (rather than the manual tempo feeding the latch). */
   clearManual(): void {
     this.source = 'auto';
     this.taps = [];
+    this.bpm = null;
+    this.anchor = null;
+    this.confidence = 0;
+    this.candidateBpm = null;
     this.onChange?.();
   }
 

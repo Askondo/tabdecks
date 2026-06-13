@@ -6,9 +6,22 @@
     max?: number;
     step?: number;
     vertical?: boolean;
+    disabled?: boolean;
+    /** Format the numeric readout. Default: percent (×100). */
+    format?: (v: number) => string;
     onchange: (value: number) => void;
   }
-  let { label, value, min = 0, max = 1, step = 0.01, vertical = false, onchange }: Props = $props();
+  let {
+    label,
+    value,
+    min = 0,
+    max = 1,
+    step = 0.01,
+    vertical = false,
+    disabled = false,
+    format = (v) => String(Math.round(v * 100)),
+    onchange,
+  }: Props = $props();
 
   function handleInput(e: Event) {
     onchange(Number((e.currentTarget as HTMLInputElement).value));
@@ -23,10 +36,11 @@
     {max}
     {step}
     {value}
+    {disabled}
     oninput={handleInput}
     style={vertical ? 'writing-mode: vertical-lr; direction: rtl;' : ''}
   />
-  <span class="value">{Math.round(value * 100)}</span>
+  <span class="value">{format(value)}</span>
 </label>
 
 <style>

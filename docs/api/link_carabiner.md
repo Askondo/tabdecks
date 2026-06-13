@@ -67,3 +67,19 @@ npm run link:uninstall   # removes the registry key (binary left in place)
 - Bridge exits when stdin closes (extension disconnect) and kills Carabiner with it.
 - Link transports **tempo + beat phase only — never audio**. Audio routing is local
   (`src/audio/routing.ts`).
+
+## Link Audio is NOT supported
+
+Carabiner exposes tempo + beat phase; it has **no audio path**, and a Chrome extension
+cannot speak Link's UDP protocols regardless. **TabDecks can never be a Link Audio source.**
+
+If another app shows **"No audio peer found"**, that app is looking for a Link Audio *source*
+on the network — TabDecks is not one (and the `:peers` count above is a tempo-session count,
+not audio peers). To get the TabDecks mix into another app **in sync today**, route Chrome's
+output through a **virtual audio device** (VB-Cable on Windows, BlackHole on macOS) while Link
+keeps tempo locked.
+
+Real Link Audio would require a **native daemon** implementing the protocol (references:
+`VoidLinkAudio`, `ofxAbletonLinkAudio`) plus a way to stream the mix out of the page. Whether
+that's worth building is the subject of the de-risk spike in
+`docs/Business/05_link_audio_device.md` ("Link Audio spike").

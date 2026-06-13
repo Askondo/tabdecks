@@ -7,6 +7,7 @@
   import Meter from './Meter.svelte';
   import TransportControls from './TransportControls.svelte';
   import WaveformStrip from './WaveformStrip.svelte';
+  import WaveformOverview from './WaveformOverview.svelte';
   import { FX_SLOTS } from '@/audio/deck';
   import type { EngineBridge } from '@/lib/stores/engine-bridge.svelte';
   import type { DeckId } from '@/messaging/protocol';
@@ -30,6 +31,18 @@
     </div>
     <div class="sync-row">
       <SyncControls {bridge} {deck} />
+      <div class="xfassign" title="Crossfader assign: A side · thru (always on) · B side">
+        {#each ['A', 'thru', 'B'] as const as mode (mode)}
+          <button
+            class="xfa"
+            class:on={bridge.xfAssign[deck] === mode}
+            onclick={() => bridge.setXfAssign(deck, mode)}
+            aria-label="Assign deck {deck} to {mode}"
+          >
+            {mode === 'thru' ? '⊘' : mode}
+          </button>
+        {/each}
+      </div>
       <button
         class="pfl"
         class:on={bridge.routing.pfl[deck]}
@@ -53,6 +66,7 @@
   </header>
 
   <WaveformStrip {bridge} {deck} />
+  <WaveformOverview {bridge} {deck} />
 
   <EqSection {bridge} {deck} />
 
@@ -115,6 +129,26 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .xfassign {
+    display: flex;
+    gap: 2px;
+  }
+  .xfa {
+    width: 22px;
+    height: 22px;
+    border: 1px solid #343442;
+    background: transparent;
+    color: #9aa0b4;
+    font-size: 11px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .xfa.on {
+    background: #4f7cff;
+    border-color: #4f7cff;
+    color: #fff;
+    font-weight: 700;
   }
   .pfl {
     padding: 3px 7px;

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { EngineBridge } from '@/lib/stores/engine-bridge.svelte';
   import type { DeckId } from '@/messaging/protocol';
+  import { SR, detailWindow, heatColor } from './waveform';
 
   interface Props {
     bridge: EngineBridge;
@@ -8,26 +9,25 @@
   }
   let { bridge, deck }: Props = $props();
 
-  const TIMESHIFT_WINDOW_S = 45;
-  const SR = 48000;
-
   let canvas = $state<HTMLCanvasElement | null>(null);
   const t = $derived(bridge.transport[deck]);
 
-  /** Visible absolute sample range. */
+  /** Visible absolute sample range — a grid-derived ~16-bar window that follows
+   *  the playhead (see ./waveform). */
   function windowRange(): [number, number] {
-    if (t.mode === 'track' && t.trackStart !== null && t.trackEnd !== null) {
-      return [t.trackStart, t.trackEnd];
-    }
-    return [Math.max(0, t.written - TIMESHIFT_WINDOW_S * SR), t.written];
+    return detailWindow(t, bridge.grids[deck], SR);
   }
 
-  // Redraw whenever a transport status update mutates the state (~20 Hz).
+  // Animation-frame redraw (smooth playhead; the color heat-map reads the
+  // per-bucket band store, which fills as audio records).
   $effect(() => {
-    void t.written;
-    void t.readPos;
-    void t.mode;
-    draw();
+    let raf = 0;
+    const tick = () => {
+      draw();
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   });
 
   function draw(): void {
@@ -41,13 +41,13 @@
 
     ctx2d.clearRect(0, 0, w, h);
 
-    // Peaks
-    ctx2d.fillStyle = deck === 'A' ? '#2f54a8' : '#a86a18';
+    // Peaks — each column colored by its bucket's band energy (deck-hued heat map).
     for (let x = 0; x < w; x++) {
       const a0 = from + (x / w) * span;
       const a1 = from + ((x + 1) / w) * span;
       const peak = bridge.peakBetween(deck, a0, a1);
       const bar = Math.max(1, peak * (h - 2));
+      ctx2d.fillStyle = heatColor(deck, bridge.bandBetween(deck, a0, a1));
       ctx2d.fillRect(x, (h - bar) / 2, 1, bar);
     }
 
@@ -96,10 +96,12 @@
     ctx2d.fillStyle = t.pending > 0 ? '#a78bfa' : '#e8e8ee';
     ctx2d.fillRect(px - 1, 0, 2, h);
 
-    // Live edge marker (right side, non-track modes)
-    if (t.mode !== 'track') {
+    // Live edge marker — at the live edge's actual position in the window
+    // (the window now follows the playhead, so it isn't always the right edge).
+    if (t.mode !== 'track' && t.written >= from && t.written <= to) {
+      const x = Math.min(((t.written - from) / span) * w, w - 2);
       ctx2d.fillStyle = '#4ade80';
-      ctx2d.fillRect(w - 2, 0, 2, h);
+      ctx2d.fillRect(x, 0, 2, h);
     }
   }
 

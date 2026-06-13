@@ -121,6 +121,19 @@
   <header>
     <h1>TabDecks</h1>
     <svelte:boundary onerror={boundaryError}>
+      <div class="master">
+        <Fader
+          label="Master"
+          value={bridge.master}
+          min={0}
+          max={1.5}
+          onchange={(v) => bridge.setMaster(v)}
+        />
+        <Meter analyser={engine.master.analyser} horizontal />
+      </div>
+      {#snippet failed()}<span class="panel-error">Master error</span>{/snippet}
+    </svelte:boundary>
+    <svelte:boundary onerror={boundaryError}>
       <LinkPanel {bridge} />
       {#snippet failed()}<span class="panel-error">Link panel error</span>{/snippet}
     </svelte:boundary>
@@ -146,16 +159,6 @@
       <div class="xfade-col">
         <Crossfader value={bridge.crossfade} onchange={(v) => bridge.setCrossfade(v)} />
         <CutButtons {bridge} />
-      </div>
-      <div class="master">
-        <Fader
-          label="Master"
-          value={bridge.master}
-          min={0}
-          max={1.5}
-          onchange={(v) => bridge.setMaster(v)}
-        />
-        <Meter analyser={engine.master.analyser} horizontal />
       </div>
     </div>
     {#snippet failed(_error, reset)}
@@ -201,7 +204,6 @@
   header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 16px;
   }
   header h1 {
@@ -209,6 +211,9 @@
     font-size: 18px;
     letter-spacing: 0.1em;
     text-transform: uppercase;
+  }
+  header .gear {
+    margin-left: auto; /* pin settings to the far right; master sits upper-left */
   }
   .gear {
     background: none;
@@ -229,19 +234,19 @@
     gap: 16px;
   }
   .mix-row {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 16px;
-    align-items: center;
+    display: flex;
+    justify-content: center;
   }
   .xfade-col {
     display: flex;
     flex-direction: column;
     gap: 10px;
+    width: 100%;
+    max-width: 520px;
   }
   .master {
-    width: 140px;
-    padding: 0 10px;
+    width: 180px;
+    flex-shrink: 0;
   }
   .panel-error {
     border: 1px solid #7f1d1d;

@@ -72,29 +72,65 @@ describe('BeatGrid tap + nudge + modes', () => {
 
   it('manual mode ignores detections; clearManual re-enables auto', () => {
     const g = manualGrid(120, 0);
-    g.updateFromDetection({ bpm: 174, anchorFrame: 100, confidence: 0.9 });
+    g.updateFromDetection({ bpm: 174, anchorFrame: 100, confidence: 0.9 }, 0);
     expect(g.state.bpm).toBe(120);
     g.clearManual();
-    g.updateFromDetection({ bpm: 174, anchorFrame: 100, confidence: 0.9 });
+    // clearManual resets to fresh auto → the next confident estimate first-locks.
+    g.updateFromDetection({ bpm: 174, anchorFrame: 100, confidence: 0.9 }, 0);
     expect(g.state.bpm).toBeCloseTo(174, 5);
     expect(g.state.source).toBe('auto');
   });
 
   it('auto smoothing: small phase drift keeps the old anchor', () => {
     const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 });
+    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
     const anchor1 = g.state.anchor!;
     // Same tempo, phase off by ~10 ms (< 30 ms threshold) → anchor unchanged.
     const driftFrames = 1000 + (0.01 * SR) / 512;
-    g.updateFromDetection({ bpm: 120, anchorFrame: driftFrames, confidence: 0.8 });
+    g.updateFromDetection({ bpm: 120, anchorFrame: driftFrames, confidence: 0.8 }, SR);
     expect(g.state.anchor).toBe(anchor1);
   });
 
   it('low-confidence estimates decay confidence but keep the grid', () => {
     const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 });
-    g.updateFromDetection({ bpm: 90, anchorFrame: 5, confidence: 0.05 });
+    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
+    g.updateFromDetection({ bpm: 90, anchorFrame: 5, confidence: 0.05 }, SR);
     expect(g.state.bpm).toBeCloseTo(120, 5);
     expect(g.state.confidence).toBeLessThan(0.8);
+  });
+});
+
+describe('BeatGrid re-lock latch', () => {
+  // First confident estimate locks immediately.
+  function locked(bpm = 120): BeatGrid {
+    const g = new BeatGrid(SR);
+    g.updateFromDetection({ bpm, anchorFrame: 1000, confidence: 0.8 }, 0);
+    return g;
+  }
+
+  it('holds the locked tempo through divergent detections under 5 s', () => {
+    const g = locked(120);
+    // A different tempo (150) shows up but only for ~2 s → ignored.
+    g.updateFromDetection({ bpm: 150, anchorFrame: 200, confidence: 0.8 }, 1 * SR);
+    g.updateFromDetection({ bpm: 150, anchorFrame: 300, confidence: 0.8 }, 2 * SR);
+    expect(g.state.bpm).toBeCloseTo(120, 5);
+  });
+
+  it('re-locks once a consistent divergent tempo holds for ≥5 s', () => {
+    const g = locked(120);
+    g.updateFromDetection({ bpm: 150, anchorFrame: 200, confidence: 0.8 }, 1 * SR); // candidate starts
+    g.updateFromDetection({ bpm: 150, anchorFrame: 300, confidence: 0.8 }, 4 * SR); // still waiting
+    expect(g.state.bpm).toBeCloseTo(120, 5);
+    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 6.5 * SR); // ≥5 s held
+    expect(g.state.bpm).toBeCloseTo(150, 5);
+  });
+
+  it('ignores a brief divergent blip that does not persist', () => {
+    const g = locked(120);
+    g.updateFromDetection({ bpm: 150, anchorFrame: 200, confidence: 0.8 }, 1 * SR); // blip
+    g.updateFromDetection({ bpm: 120, anchorFrame: 300, confidence: 0.8 }, 2 * SR); // back to steady
+    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 3 * SR); // new candidate
+    g.updateFromDetection({ bpm: 120, anchorFrame: 500, confidence: 0.8 }, 4 * SR); // steady again
+    expect(g.state.bpm).toBeCloseTo(120, 5);
   });
 });

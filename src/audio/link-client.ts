@@ -98,10 +98,23 @@ export class LinkClient {
       position: () => {
         if (!this.connected || this.state.bpm <= 0) return null;
         const beat = this.estimator.beatAt(this.ctx.currentTime);
+        if (!Number.isFinite(beat)) return null; // not estimated yet — don't push NaN into setRate
         const period = (60 / this.state.bpm) * this.ctx.sampleRate;
         return { pos: beat * period, rate: 1 };
       },
     };
+  }
+
+  /** Real seconds from `ctxNow` until the next Link quantum boundary (e.g. the
+   *  next bar), or null when not connected / not yet estimated. Lets quantized
+   *  jumps land on the shared Link beat while a deck follows Link. */
+  secondsToNextBoundary(ctxNow: number, quantumBeats: number): number | null {
+    if (!this.connected || this.state.bpm <= 0) return null;
+    const beat = this.estimator.beatAt(ctxNow);
+    if (!Number.isFinite(beat)) return null;
+    const q = Math.max(1e-6, quantumBeats);
+    const next = (Math.floor(beat / q) + 1) * q;
+    return (next - beat) * (60 / this.state.bpm);
   }
 
   private onMessage(m: StatusMsg | BridgeMsg): void {

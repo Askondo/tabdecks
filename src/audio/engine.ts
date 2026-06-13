@@ -1,8 +1,8 @@
 import { captureTabAudio } from './capture';
-import { Crossfader } from './crossfader';
+import { Crossfader, type XfAssign } from './crossfader';
 import { Deck } from './deck';
 import { MasterBus } from './master';
-import { DeckTransport, TRANSPORT_WORKLET_URL } from './transport';
+import { DeckTransport, TRANSPORT_WORKLET_URL, type BandLevels } from './transport';
 import { SyncEngine, type SyncStatus } from './sync';
 import { LinkClient, type LinkState } from './link-client';
 import { Routing, type RoutingState } from './routing';
@@ -193,9 +193,30 @@ export class AudioEngine {
     // Playing decks quantize on their playhead; live or paused decks on the
     // wall clock (a paused playhead would never cross a readPos boundary).
     const onPlayhead = status.mode !== 'live' && status.playing;
-    const pos = onPlayhead ? status.readPos : status.written;
+    // Extrapolate to the position NOW: the snapshot is up to ~50 ms stale, and
+    // a stale pos can make nextBoundary return a just-passed beat that fires
+    // immediately (late). currentPos uses the same clock selection as onPlayhead.
+    const pos = t.currentPos(this.ctx.currentTime);
+    if (pos === null) return null;
+    const domain = onPlayhead ? 'readPos' : 'written';
+
+    // While following Link, quantize to the shared Link beat (the deck grid only
+    // approximately aligns to it via the PLL). Map "seconds to next Link
+    // boundary" into the deck's clock at its current rate.
+    if (this.sync.status.master === 'link' && this.sync.isEngaged(deck)) {
+      const sec = this.link.secondsToNextBoundary(
+        this.ctx.currentTime,
+        this.quantize.quantumBeats,
+      );
+      if (sec !== null) {
+        const rate = onPlayhead ? Math.max(0.05, status.rate) : 1;
+        return { at: pos + sec * rate * this.ctx.sampleRate, domain };
+      }
+      // else fall through to the deck-grid boundary.
+    }
+
     const at = t.grid.nextBoundary(pos, this.quantize.quantumBeats);
-    return at === null ? null : { at, domain: onPlayhead ? 'readPos' : 'written' };
+    return at === null ? null : { at, domain };
   }
 
   // ── Transport gestures ─────────────────────────────────────────────────
@@ -276,6 +297,19 @@ export class AudioEngine {
     this.guard('jumpLive', () => this.decks[deck].transport.jumpLive());
   }
 
+  /** Jump the playhead by a whole number of beats (±). Integer-beat jumps keep
+   *  the grid phase, so they don't fight the PLL while synced. */
+  beatJump(deck: DeckId, beats: number): void {
+    this.guard('beatJump', () => {
+      const t = this.decks[deck].transport;
+      const s = t.status;
+      if (!s) return;
+      const beatSamples = t.grid.beatSamples ?? this.ctx.sampleRate; // 1 s fallback w/o grid
+      const pos = s.mode === 'live' ? s.written : s.readPos;
+      t.seekAbs(pos + beats * beatSamples);
+    });
+  }
+
   trackMark(deck: DeckId): void {
     this.guard('trackMark', () => this.decks[deck].transport.trackMark());
   }
@@ -296,6 +330,11 @@ export class AudioEngine {
   /** Waveform peak lookup for the UI (absolute sample range). */
   peakBetween(deck: DeckId, fromAbs: number, toAbs: number): number {
     return this.decks[deck].transport.peaks.peakBetween(fromAbs, toAbs);
+  }
+
+  /** Per-bucket band energy (low/mid/high) over a range, for the color heat-map. */
+  bandBetween(deck: DeckId, fromAbs: number, toAbs: number): BandLevels {
+    return this.decks[deck].transport.bands.between(fromAbs, toAbs);
   }
 
   // ── Beat grid ──────────────────────────────────────────────────────────
@@ -330,6 +369,13 @@ export class AudioEngine {
         this.decks[deck].transport.play();
       }
       this.sync.setEngaged(deck, on);
+      this.applyKeylock(deck);
+      // Hard-snap the deck's phase to the master on engage so the beats line up
+      // immediately; the continuous PLL then holds the lock.
+      if (on) {
+        const target = this.sync.phaseSnapTarget(deck);
+        if (target !== null) this.decks[deck].transport.seekAbs(target);
+      }
     });
   }
 
@@ -339,6 +385,9 @@ export class AudioEngine {
       if (master === 'link') {
         this.sync.setExternalClock(this.link.connected ? this.link.masterClock() : null);
       }
+      // Master change flips which decks follow Link → re-evaluate forced key-lock.
+      this.applyKeylock('A');
+      this.applyKeylock('B');
     });
   }
 
@@ -352,6 +401,9 @@ export class AudioEngine {
     this.guard('disableLink', () => {
       this.link.disable();
       if (this.sync.status.master === 'link') this.sync.setMaster('A');
+      // No longer following Link → restore each deck's user key-lock preference.
+      this.applyKeylock('A');
+      this.applyKeylock('B');
     });
   }
 
@@ -370,22 +422,47 @@ export class AudioEngine {
   }
 
   /** One-shot phase alignment (no continuous lock). */
-  alignPhase(deck: DeckId): void {
-    this.guard('alignPhase', () => this.sync.alignPhase(deck));
+  /** Hard phase-snap: seek the deck so its beats align with the master now. */
+  phaseSnap(deck: DeckId): void {
+    this.guard('phaseSnap', () => {
+      const target = this.sync.phaseSnapTarget(deck);
+      if (target !== null) {
+        this.decks[deck].transport.seekAbs(target);
+        this.sync.resetLoop(deck); // post-snap error ≈ 0 — clear the integral
+      }
+    });
   }
 
   setSyncMaxDev(maxDev: number): void {
     this.guard('setSyncMaxDev', () => this.sync.setMaxDev(maxDev));
   }
 
-  /** Per-deck key-lock (tempo without pitch). DSP lands in T7; the flag is
-   *  plumbed now so the config pane and persistence are complete. */
+  /** The user's per-deck key-lock preference (config pane / persistence). The
+   *  effective key-lock may differ — see applyKeylock. */
+  private userKeylock: Record<DeckId, boolean> = { A: false, B: false };
+
+  /** Per-deck key-lock (tempo without pitch). */
   setKeylock(deck: DeckId, on: boolean): void {
-    this.guard('setKeylock', () => this.decks[deck].transport.setKeylock(on));
+    this.guard('setKeylock', () => {
+      this.userKeylock[deck] = on;
+      this.applyKeylock(deck);
+    });
+  }
+
+  /** Effective key-lock = the user's preference, OR forced on while the deck
+   *  follows the Link master — so Link's residual tempo nudges never shift
+   *  pitch. (transport.setKeylock no-ops when unchanged.) */
+  private applyKeylock(deck: DeckId): void {
+    const forcedByLink = this.sync.status.master === 'link' && this.sync.isEngaged(deck);
+    this.decks[deck].transport.setKeylock(this.userKeylock[deck] || forcedByLink);
   }
 
   setCrossfade(x: number): void {
     this.guard('setCrossfade', () => this.crossfader.set(x));
+  }
+
+  setCrossfaderAssign(deck: DeckId, mode: XfAssign): void {
+    this.guard('setCrossfaderAssign', () => this.crossfader.setAssign(deck, mode));
   }
 
   setMaster(v: number): void {

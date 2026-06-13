@@ -22,30 +22,79 @@ export class TempoInducer {
   private lastFrame = -1;
   private readonly windowLen: number;
 
+  // Rhythmical-gap (drop/breakdown) tracking for fast re-lock.
+  private framesSinceOnset = 0;
+  private inGap = false;
+  private gapEnded = false;
+  private fluxRef = 0; // decaying peak flux, for an adaptive onset threshold
+  private lastBpm = 0;
+  private readonly gapFrames: number;
+  private readonly fluxDecay: number;
+
   constructor(
     /** Envelope frame rate in Hz (sampleRate / ONSET_HOP). */
     readonly frameRate: number,
     windowSeconds = 12,
   ) {
     this.windowLen = Math.round(windowSeconds * frameRate);
+    this.gapFrames = Math.round(1.5 * frameRate); // ≥1.5 s of no onsets = a gap
+    this.fluxDecay = Math.exp(-1 / (4 * frameRate)); // ~4 s peak memory
   }
 
   addFrames(values: number[] | Float32Array, firstFrame: number): void {
     // Tolerates gaps/replays by trusting the caller's absolute indexing only
     // for the anchor; envelope continuity assumes sequential feeding.
     for (let i = 0; i < values.length; i++) {
-      this.window.push(values[i] as number);
+      const v = values[i] as number;
+      this.window.push(v);
       this.lastFrame = firstFrame + i;
+
+      // Adaptive onset gate: a frame counts as an onset if its flux is a decent
+      // fraction of the recent peak. A run of non-onset frames = a gap.
+      this.fluxRef = Math.max(v, this.fluxRef * this.fluxDecay);
+      const onset = v > 1e-5 && v > 0.15 * this.fluxRef;
+      if (onset) {
+        if (this.inGap) {
+          // Gap just ended — drop the stale/gap window so the next estimate is
+          // computed only from fresh post-gap onsets (fast re-lock).
+          this.inGap = false;
+          this.gapEnded = true;
+          this.window.length = 0;
+          this.window.push(v);
+        }
+        this.framesSinceOnset = 0;
+      } else if (++this.framesSinceOnset >= this.gapFrames) {
+        this.inGap = true;
+      }
     }
     const excess = this.window.length - this.windowLen;
     if (excess > 0) this.window.splice(0, excess);
+  }
+
+  /** True once after a rhythmical gap ends (clears the flag). Lets the caller
+   *  re-estimate immediately rather than waiting for its normal cadence. */
+  consumeGapEnded(): boolean {
+    const e = this.gapEnded;
+    this.gapEnded = false;
+    return e;
+  }
+
+  /** Currently inside a rhythmical gap (drop/breakdown) — hold the grid. */
+  get inRhythmicalGap(): boolean {
+    return this.inGap;
   }
 
   estimate(): TempoEstimate | null {
     const n = this.window.length;
     const minLag = Math.max(2, Math.floor((60 * this.frameRate) / BPM_MAX));
     const maxLag = Math.ceil((60 * this.frameRate) / BPM_MIN);
-    if (n < maxLag * 3) return null; // need ≥3 periods of the slowest tempo
+    // Normally need ≥3 periods of the slowest tempo; after a gap, if we have a
+    // prior lock, accept ~3 beats of that tempo so re-acquisition is fast.
+    const minFrames =
+      this.lastBpm > 0
+        ? Math.max(maxLag, Math.ceil(3 * (60 / this.lastBpm) * this.frameRate))
+        : maxLag * 3;
+    if (n < minFrames) return null;
 
     // Mean-removed envelope.
     let mean = 0;
@@ -120,8 +169,10 @@ export class TempoInducer {
     const peakStrength = Math.max(0, acf[bestLag]!);
     const confidence = Math.min(1, peakStrength * 2) * Math.min(1, spread * 8);
 
+    const bpm = (60 * this.frameRate) / period;
+    if (confidence >= 0.2) this.lastBpm = bpm; // remember a trusted tempo for fast re-lock
     return {
-      bpm: (60 * this.frameRate) / period,
+      bpm,
       anchorFrame: this.lastFrame - bestOffset,
       confidence,
     };

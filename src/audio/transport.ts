@@ -1,12 +1,16 @@
 // Main-thread control surface for the transport worklet.
 import { BeatGrid } from './beatgrid';
 import { ONSET_HOP } from '@/dsp/onset-detect';
+import { detectPhrase } from '@/dsp/phrase';
 import { TempoInducer } from '@/dsp/tempo-induction';
 import type { ScheduleDomain, ScheduledAction, TransportStatus } from '@/dsp/transport-dsp';
 
 export const TRANSPORT_WORKLET_URL = '/transport-worklet.js';
 export const TRANSPORT_PROCESSOR = 'tabdecks-transport';
-export const HISTORY_SECONDS = 300;
+// 10 min rolling history — long enough to capture a full song for the overview
+// waveform and track region. ~230 MB per deck (stereo @ 48 kHz). Live mode is a
+// passthrough and does not read this ring, so its size never affects latency.
+export const HISTORY_SECONDS = 600;
 export const PEAK_BUCKET = 512;
 
 /** Stutter slice lengths (ms) ≈ 1/2 … 1/32 note at 120 BPM. */
@@ -45,12 +49,71 @@ export class PeakStore {
   }
 }
 
+export interface BandLevels {
+  low: number;
+  mid: number;
+  high: number;
+}
+
+/**
+ * Per-bucket band RMS (low/mid/high), absolute-bucket addressed like PeakStore.
+ * Drives the color heat-map waveform. Frame/bucket indices coincide (both count
+ * 512-sample units from 0), so this is addressed the same way as the peaks.
+ */
+export class BandStore {
+  private readonly low: Float32Array;
+  private readonly mid: Float32Array;
+  private readonly high: Float32Array;
+  private maxBucket = -1;
+
+  constructor(historySamples: number) {
+    const len = Math.ceil(historySamples / PEAK_BUCKET) + 16;
+    this.low = new Float32Array(len);
+    this.mid = new Float32Array(len);
+    this.high = new Float32Array(len);
+  }
+
+  set(firstBucket: number, low: Float32Array, mid: Float32Array, high: Float32Array): void {
+    if (firstBucket < 0) return;
+    const len = this.low.length;
+    for (let i = 0; i < low.length; i++) {
+      const idx = (firstBucket + i) % len;
+      this.low[idx] = low[i]!;
+      this.mid[idx] = mid[i]!;
+      this.high[idx] = high[i]!;
+    }
+    this.maxBucket = Math.max(this.maxBucket, firstBucket + low.length - 1);
+  }
+
+  /** Mean band levels over an absolute sample range (zeros outside history). */
+  between(fromAbs: number, toAbs: number): BandLevels {
+    const len = this.low.length;
+    const fromBucket = Math.max(0, Math.floor(fromAbs / PEAK_BUCKET));
+    const toBucket = Math.min(this.maxBucket, Math.floor(toAbs / PEAK_BUCKET));
+    const minKept = this.maxBucket - len + 1;
+    let l = 0;
+    let m = 0;
+    let h = 0;
+    let count = 0;
+    for (let b = Math.max(fromBucket, minKept); b <= toBucket; b++) {
+      const idx = b % len;
+      l += this.low[idx]!;
+      m += this.mid[idx]!;
+      h += this.high[idx]!;
+      count++;
+    }
+    if (count === 0) return { low: 0, mid: 0, high: 0 };
+    return { low: l / count, mid: m / count, high: h / count };
+  }
+}
+
 /** Run tempo estimation roughly once per second (every Nth status message). */
 const ESTIMATE_EVERY_N_STATUS = 20;
 
 export class DeckTransport {
   readonly node: AudioWorkletNode;
   readonly peaks: PeakStore;
+  readonly bands: BandStore;
   readonly grid: BeatGrid;
   /** Latest status snapshot from the worklet (~20 Hz). */
   status: TransportStatus | null = null;
@@ -62,11 +125,14 @@ export class DeckTransport {
   private readonly inducer: TempoInducer;
   private statusCount = 0;
   private statusCtxTime = 0;
+  /** After a rhythmical gap, estimate every peaks message until re-locked. */
+  private reacquire = false;
   private readonly sampleRate: number;
 
   constructor(ctx: AudioContext) {
     this.sampleRate = ctx.sampleRate;
     this.peaks = new PeakStore(HISTORY_SECONDS * ctx.sampleRate);
+    this.bands = new BandStore(HISTORY_SECONDS * ctx.sampleRate);
     this.grid = new BeatGrid(ctx.sampleRate);
     this.inducer = new TempoInducer(ctx.sampleRate / ONSET_HOP);
     this.node = new AudioWorkletNode(ctx, TRANSPORT_PROCESSOR, {
@@ -85,6 +151,9 @@ export class DeckTransport {
             values: Float32Array;
             onsetsFirstFrame: number;
             onsets: Float32Array;
+            bandLow: Float32Array;
+            bandMid: Float32Array;
+            bandHigh: Float32Array;
           };
       if (data.type === 'error') {
         console.error('[transport] worklet latched to passthrough:', data.message);
@@ -94,12 +163,29 @@ export class DeckTransport {
         this.statusCtxTime = data.ctxTime;
         if (++this.statusCount % ESTIMATE_EVERY_N_STATUS === 0) {
           const est = this.inducer.estimate();
-          if (est) this.grid.updateFromDetection(est);
+          if (est) this.grid.updateFromDetection(est, data.status.written);
+        }
+        // Phrase/downbeat ~ every 2 s (cheap; reads the per-beat band energy).
+        if (this.statusCount % (ESTIMATE_EVERY_N_STATUS * 2) === 0) {
+          this.updatePhrase(data.status.written);
         }
         this.onStatus?.(data.status);
       } else if (data.type === 'peaks') {
         this.peaks.set(data.firstBucket, data.values);
-        if (data.onsets.length) this.inducer.addFrames(data.onsets, data.onsetsFirstFrame);
+        this.bands.set(data.onsetsFirstFrame, data.bandLow, data.bandMid, data.bandHigh);
+        if (data.onsets.length) {
+          this.inducer.addFrames(data.onsets, data.onsetsFirstFrame);
+          // Fast re-lock after a drop/breakdown: estimate every peaks burst
+          // (~85 ms) instead of the ~1 Hz status cadence until the grid re-locks.
+          if (this.inducer.consumeGapEnded()) this.reacquire = true;
+          if (this.reacquire) {
+            const est = this.inducer.estimate();
+            if (est && est.confidence >= 0.25) {
+              this.grid.updateFromDetection(est, this.status?.written ?? data.firstBucket * PEAK_BUCKET);
+              this.reacquire = false;
+            }
+          }
+        }
       }
     };
   }
@@ -132,6 +218,46 @@ export class DeckTransport {
 
   setRate(rate: number): void {
     this.post({ type: 'setRate', rate });
+  }
+
+  /**
+   * True when the deck is in (or entering) a rhythmical gap (drop/breakdown).
+   * Live deck → the capture-edge detector; a timeshift deck → low band energy
+   * just *ahead* of the playhead in the recorded buffer (look-ahead). The
+   * SyncEngine coasts through these so the loop doesn't chase a vanished beat.
+   */
+  inGapNow(): boolean {
+    if (this.inducer.inRhythmicalGap) return true;
+    const s = this.status;
+    if (!s || s.mode === 'live') return false;
+    const sr = this.sampleRate;
+    const aheadTo = Math.min(s.written, s.readPos + 0.3 * sr);
+    const ahead = this.bands.between(s.readPos, aheadTo);
+    const recent = this.bands.between(Math.max(s.oldest, s.readPos - 3 * sr), s.readPos);
+    const aheadE = ahead.low + ahead.mid + ahead.high;
+    const recentE = recent.low + recent.mid + recent.high;
+    return recentE > 1e-3 && aheadE < 0.2 * recentE; // ahead is near-silent vs recent
+  }
+
+  /** Sample low-band energy per beat over the recent track and detect the
+   *  phrase length + downbeat; stored on the grid for display / phrase quantize. */
+  private updatePhrase(written: number): void {
+    const g = this.grid.state;
+    if (g.bpm === null || g.anchor === null) return;
+    const beatSamples = (60 / g.bpm) * this.sampleRate;
+    const lastBeat = this.grid.beatIndexAt(written);
+    if (lastBeat === null) return;
+    const last = Math.floor(lastBeat);
+    const first = Math.max(0, last - 256); // up to 64 bars of context
+    const energies: number[] = [];
+    for (let b = first; b <= last; b++) {
+      const pos = this.grid.sampleAtBeat(b);
+      if (pos === null) continue;
+      energies.push(this.bands.between(pos, pos + beatSamples).low);
+    }
+    if (energies.length < 16) return;
+    const r = detectPhrase(energies);
+    if (r && r.confidence > 0.1) this.grid.setPhrase(r.downbeatOffset, r.phraseBars);
   }
 
   seekBehind(seconds: number): void {
@@ -192,5 +318,22 @@ export class DeckTransport {
     const rate = s.mode === 'live' ? 1 : s.playing ? Math.max(0.05, s.rate) : 0;
     if (rate === 0) return null;
     return this.statusCtxTime + (targetAbs - pos) / (rate * this.sampleRate);
+  }
+
+  /**
+   * Absolute sample position the relevant clock has reached *now*, extrapolated
+   * from the last status snapshot (which can be up to ~50 ms stale). Quantize
+   * boundaries must be computed from this, not the raw snapshot — otherwise a
+   * trigger fired just after a beat targets the just-passed boundary and lands
+   * late. `written` advances at the capture rate (1×) regardless of playback;
+   * the playhead advances at the user rate while playing.
+   */
+  currentPos(ctxNow: number): number | null {
+    const s = this.status;
+    if (!s) return null;
+    const onPlayhead = s.mode !== 'live' && s.playing;
+    const pos = onPlayhead ? s.readPos : s.written;
+    const rate = onPlayhead ? Math.max(0.05, s.rate) : 1;
+    return pos + (ctxNow - this.statusCtxTime) * rate * this.sampleRate;
   }
 }

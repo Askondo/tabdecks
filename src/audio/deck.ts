@@ -83,6 +83,10 @@ export class Deck {
   detachSource(): void {
     this.source?.disconnect();
     this.source = null;
+    // Stop the capture tracks — dropping the reference alone leaves the tab
+    // captured (indicator stuck on, re-capture eventually errors). track.stop()
+    // does not fire 'ended', so this never disturbs a fresh attach().
+    this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
   }
 

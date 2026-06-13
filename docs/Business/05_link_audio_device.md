@@ -55,3 +55,28 @@ This positions it as: **“one device, one deck”** — a hardware companion to
 - The open-source `ofxAbletonLinkAudio` (openFrameworks) and `VoidLinkAudio` projects confirm that Link Audio is technically accessible outside of Live 12.4+
 - Use these as reference implementations for the companion app
 - Native host bridge (required for Chrome extension) can double as the Link Audio relay daemon
+
+## Link Audio spike (de-risk before building) — STATUS: TODO
+
+Decision (2026-06): before committing to a multi-week native daemon, run a time-boxed
+(~1–2 day) spike. **The TabDecks extension itself can never be a Link Audio source** (Chrome
+sandbox + Carabiner is tempo-only); real Link Audio needs a native daemon + a way to stream
+the mix out of the page. Validate the unknowns first:
+
+1. **Prereq** — Ableton **Live 12.4+** on this machine/LAN as the receiver; target **Windows** first.
+2. **Build a reference impl** — clone & build `VoidLinkAudio` and/or `ofxAbletonLinkAudio`
+   (both C++). Record Windows build friction (they lean macOS/Linux) + toolchain needs.
+3. **Prove discovery** *(make-or-break)* — run the reference node standalone; confirm Live 12.4
+   sees it as a Link Audio source on the LAN with audio arriving.
+4. **License + protocol** — does the impl's license permit shipping commercially? Is the
+   Link Audio protocol stable/public enough to depend on?
+5. **Audio transport** — how would the TabDecks mix reach a future daemon: localhost
+   **WebSocket PCM** from the mixer page vs. a **virtual audio device** the daemon captures?
+   Note rough added latency for each.
+6. **Go/no-go** — fill the Open Questions above and record the recommendation here.
+
+**Findings:** _(pending — needs Ableton Live 12.4+ to close steps 1 & 3)_
+
+**Interim answer that works today:** route Chrome's output through a virtual audio device
+(VB-Cable / BlackHole) into the other app; existing Link tempo sync keeps it in time. Not
+branded "Link Audio", but it ships now with zero native code.

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Knob from './Knob.svelte';
+  import Fader from './Fader.svelte';
   import LoopControls from './LoopControls.svelte';
   import { STUTTER_SLICES_MS } from '@/audio/transport';
   import { CUE_COUNT } from '@/lib/stores/engine-bridge.svelte';
@@ -14,6 +15,20 @@
 
   const t = $derived(bridge.transport[deck]);
   const recording = $derived(t.trackStart !== null && t.trackEnd === null);
+  // While sync-engaged the PLL drives the rate — the dial reflects it, read-only.
+  const synced = $derived(bridge.sync.engaged[deck]);
+
+  // Tempo fader: stepped UI (whole BPM with a grid, else whole %); the audio
+  // change is smoothed by the transport's rate ramp. Mirrors the Pitch knob.
+  const grid = $derived(bridge.grids[deck]);
+  const tempoValue = $derived(grid.bpm !== null ? grid.bpm * t.rate : (t.rate - 1) * 100);
+  const tempoMin = $derived(grid.bpm !== null ? Math.round(grid.bpm * 0.5) : -50);
+  const tempoMax = $derived(grid.bpm !== null ? Math.round(grid.bpm * 2) : 100);
+  const tempoFormat = (v: number) =>
+    grid.bpm !== null ? v.toFixed(0) : `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`;
+  function setTempo(v: number) {
+    bridge.setRate(deck, grid.bpm !== null ? v / grid.bpm : 1 + v / 100);
+  }
 
   function hold(action: (down: boolean) => void) {
     return {
@@ -63,7 +78,22 @@
       </div>
     </div>
 
-    <Knob label="Pitch" value={t.rate} min={0.5} max={2} center={1} onchange={(v) => bridge.setRate(deck, v)} />
+    <div class="pitch">
+      <Knob label="Pitch" value={t.rate} min={0.5} max={2} center={1} disabled={synced} onchange={(v) => bridge.setRate(deck, v)} />
+      {#if synced}<span class="auto" title="Rate is driven by sync — read-only">AUTO</span>{/if}
+    </div>
+
+    <Fader
+      label="Tempo"
+      value={tempoValue}
+      min={tempoMin}
+      max={tempoMax}
+      step={1}
+      vertical
+      disabled={synced}
+      format={tempoFormat}
+      onchange={setTempo}
+    />
   </div>
 
   <div class="row playback">
@@ -74,6 +104,13 @@
       LIVE
     </button>
     <span class="behind" class:islive={t.mode === 'live'}>{fmtBehind(t.behind)}</span>
+
+    <span class="beatjump" title="Beat jump (±1 beat / ±1 bar) — phase-safe in sync">
+      <button class="btn jump" onclick={() => bridge.beatJump(deck, -4)} aria-label="Jump back one bar">⟨⟨</button>
+      <button class="btn jump" onclick={() => bridge.beatJump(deck, -1)} aria-label="Jump back one beat">⟨</button>
+      <button class="btn jump" onclick={() => bridge.beatJump(deck, 1)} aria-label="Jump forward one beat">⟩</button>
+      <button class="btn jump" onclick={() => bridge.beatJump(deck, 4)} aria-label="Jump forward one bar">⟩⟩</button>
+    </span>
 
     <LoopControls {bridge} {deck} />
 
@@ -125,6 +162,25 @@
     display: flex;
     gap: 10px;
     align-items: center;
+  }
+  .pitch {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .auto {
+    position: absolute;
+    top: -6px;
+    right: -4px;
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: #67e8f9;
+    background: #0e2a33;
+    border: 1px solid #0891b2;
+    border-radius: 3px;
+    padding: 0 3px;
   }
   .hold {
     padding: 14px 16px;
@@ -187,6 +243,15 @@
     background: #b91c1c;
     border-color: #b91c1c;
     color: #fff;
+  }
+  .beatjump {
+    display: flex;
+    gap: 2px;
+  }
+  .btn.jump {
+    padding: 6px 7px;
+    font-size: 11px;
+    color: #9aa0b4;
   }
   .behind {
     font-size: 11px;

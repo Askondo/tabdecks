@@ -1,4 +1,12 @@
-import { DEFAULT_PLL, syncRate, type GridSnapshot, type PllConfig } from '@/dsp/pll';
+import {
+  DEFAULT_PLL,
+  initPllState,
+  phaseSnapOffset,
+  pllStep,
+  type GridSnapshot,
+  type PllConfig,
+  type PllState,
+} from '@/dsp/pll';
 import type { DeckId } from '@/messaging/protocol';
 import type { DeckTransport } from './transport';
 
@@ -33,6 +41,17 @@ export class SyncEngine {
   private master: DeckId | 'link' = 'A';
   private error: Record<DeckId, number> = { A: NaN, B: NaN };
   private masterClock: MasterClock | null = null;
+  /** The external (Link) clock, stored independent of the current master so
+   *  Link-master works regardless of enable/connect/select order. */
+  private externalClock: MasterClock | null = null;
+  /** Per-deck PI loop-filter state. Reset on (dis)engage and after a phase snap. */
+  private pll: Record<DeckId, PllState> = { A: initPllState(), B: initPllState() };
+
+  /** Reset the loop filter (e.g. after a hard phase-snap, so the integral
+   *  doesn't kick from the pre-snap error). */
+  resetLoop(deck: DeckId): void {
+    this.pll[deck] = initPllState();
+  }
 
   onChange: (() => void) | null = null;
 
@@ -75,17 +94,20 @@ export class SyncEngine {
 
   setMaster(master: DeckId | 'link'): void {
     this.master = master;
-    if (master !== 'link') this.masterClock = this.deckMasterClock(master);
+    this.masterClock = master === 'link' ? this.externalClock : this.deckMasterClock(master);
     this.onChange?.();
   }
 
-  /** Install an external master clock (Ableton Link). */
+  /** Install the external master clock (Ableton Link). Stored unconditionally so
+   *  selecting Link as master later (or it connecting later) still picks it up. */
   setExternalClock(clock: MasterClock | null): void {
+    this.externalClock = clock;
     if (this.master === 'link') this.masterClock = clock;
   }
 
   setEngaged(deck: DeckId, on: boolean): void {
     this.engaged[deck] = on;
+    this.resetLoop(deck);
     if (!on) {
       this.transports[deck].setRate(1);
       this.error[deck] = NaN;
@@ -102,7 +124,8 @@ export class SyncEngine {
 
   /** Called once per transport status tick (~20 Hz). */
   update(): void {
-    if (this.master !== 'link') this.masterClock = this.deckMasterClock(this.master);
+    this.masterClock =
+      this.master === 'link' ? this.externalClock : this.deckMasterClock(this.master);
     const masterGrid = this.masterClock?.grid();
     const masterState = this.masterClock?.position();
     if (!masterGrid || !masterState) return;
@@ -117,12 +140,19 @@ export class SyncEngine {
       // Trust gate: stop correcting (and release to 1×) on weak grids.
       if (g.source === 'auto' && g.confidence < 0.25) {
         t.setRate(1);
+        this.resetLoop(deck);
         this.error[deck] = NaN;
         continue;
       }
 
+      // Coast through a rhythmical gap (drop/breakdown): hold the current rate
+      // and freeze the integral so the loop doesn't chase a vanished beat — the
+      // grids stay aligned and it resumes cleanly on the other side.
+      if (t.inGapNow()) continue;
+
       const deckPos = s.mode === 'live' ? s.written : s.readPos;
-      const out = syncRate(
+      const out = pllStep(
+        this.pll[deck],
         {
           masterGrid,
           masterPos: masterState.pos,
@@ -139,30 +169,25 @@ export class SyncEngine {
   }
 
   /**
-   * One-shot phase align: nudge the deck's grid anchor so its current beat
-   * phase matches the master's, without continuous locking. Returns false if
-   * grids aren't both available.
+   * Absolute sample position to seek the deck to so its beat phase snaps to the
+   * master's now (hard phase-match), or null if grids aren't both available or
+   * the deck is the master. The continuous PLL then holds the lock.
    */
-  alignPhase(deck: DeckId): boolean {
-    if (this.master !== 'link' && deck === this.master) return false;
+  phaseSnapTarget(deck: DeckId): number | null {
+    if (this.master !== 'link' && deck === this.master) return null;
     if (this.master !== 'link') this.masterClock = this.deckMasterClock(this.master);
     const masterGrid = this.masterClock?.grid();
     const masterState = this.masterClock?.position();
     const t = this.transports[deck];
     const g = t.grid.state;
     const s = t.status;
-    if (!masterGrid || !masterState || g.bpm === null || g.anchor === null || !s) return false;
+    if (!masterGrid || !masterState || g.bpm === null || g.anchor === null || !s) return null;
 
     const deckPos = s.mode === 'live' ? s.written : s.readPos;
     const deckPeriod = (60 / g.bpm) * this.sampleRate;
     const masterPeriod = (60 / masterGrid.bpm) * this.sampleRate;
     const masterPhase = (((masterState.pos - masterGrid.anchor) / masterPeriod) % 1 + 1) % 1;
     const deckPhase = (((deckPos - g.anchor) / deckPeriod) % 1 + 1) % 1;
-    let err = masterPhase - deckPhase;
-    if (err > 0.5) err -= 1;
-    if (err < -0.5) err += 1;
-    // Shift the grid so the deck's phase jumps to the master's now.
-    t.grid.nudge((-err * deckPeriod * 1000) / this.sampleRate);
-    return true;
+    return deckPos + phaseSnapOffset(masterPhase, deckPhase, deckPeriod);
   }
 }

@@ -79,6 +79,10 @@ export default defineUnlistedScript(() => {
     private pendingOnsets: number[] = [];
     private pendingFirstOnset = -1;
     private onsetFramesSeen = 0;
+    // Per-bucket band RMS (low/mid/high) for the color heat-map, parallel to onsets.
+    private pendingBandLow: number[] = [];
+    private pendingBandMid: number[] = [];
+    private pendingBandHigh: number[] = [];
 
     constructor(options?: unknown) {
       super(options);
@@ -166,10 +170,16 @@ export default defineUnlistedScript(() => {
       // absolute samples as peak bucket N.
       this.onsetDetector.process(this.monoScratch, n);
       const frames = this.onsetDetector.drainFrames();
+      const bands = this.onsetDetector.drainBands(); // same count + indexing as frames
       if (frames.length) {
         if (this.pendingFirstOnset < 0) this.pendingFirstOnset = this.onsetFramesSeen;
         this.onsetFramesSeen += frames.length;
         for (const f of frames) this.pendingOnsets.push(f);
+        for (let i = 0; i < bands.low.length; i++) {
+          this.pendingBandLow.push(bands.low[i]!);
+          this.pendingBandMid.push(bands.mid[i]!);
+          this.pendingBandHigh.push(bands.high[i]!);
+        }
       }
     }
 
@@ -181,11 +191,18 @@ export default defineUnlistedScript(() => {
         values: Float32Array.from(this.pendingPeaks),
         onsetsFirstFrame: this.pendingFirstOnset,
         onsets: Float32Array.from(this.pendingOnsets),
+        // Per-bucket band RMS (color heat-map), aligned with onsetsFirstFrame.
+        bandLow: Float32Array.from(this.pendingBandLow),
+        bandMid: Float32Array.from(this.pendingBandMid),
+        bandHigh: Float32Array.from(this.pendingBandHigh),
       });
       this.pendingPeaks = [];
       this.pendingFirstBucket = -1;
       this.pendingOnsets = [];
       this.pendingFirstOnset = -1;
+      this.pendingBandLow = [];
+      this.pendingBandMid = [];
+      this.pendingBandHigh = [];
     }
 
     private maybePostStatus(n: number): void {
