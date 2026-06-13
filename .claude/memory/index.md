@@ -13,6 +13,7 @@ _(none yet — cross-cutting concepts: capture handshake, transport modes, FX co
 ## Sessions (`sessions/`)
 
 - [2026-06-13](sessions/2026-06-13.md) — initial build, all phases; biquad-Q-in-dB gotcha; node-web-audio-api render tests
+- [2026-06-13-sync-waveforms-drops](sessions/2026-06-13-sync-waveforms-drops.md) — PLL PI loop filter (deck-B wobble), hard phase-snap, 16-bar/overview/heat-map waveforms, drop/phrase tempo detection, latency/recording/crossfader-assign/layout
 
 ## Conventions
 

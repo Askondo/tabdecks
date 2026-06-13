@@ -85,8 +85,10 @@ Each deck's transport worklet (`tabdecks-transport`) talks over its MessagePort:
 `trackMark` · `trackRestart` · `trackExit`. `brakeTime` is a k-rate AudioParam.
 
 **worklet → main:** `status {TransportStatus}` (~20 Hz: mode, gesture, behind, rate,
-playing, absolute readPos/written/oldest, track markers) · `peaks {firstBucket, values}`
-(waveform peaks, 1 per 512 samples) · `error {message}` (worklet latched to passthrough).
+playing, absolute readPos/written/oldest, track markers) · `peaks {firstBucket, values,
+onsetsFirstFrame, onsets, bandLow, bandMid, bandHigh}` (waveform peaks + onset flux + per‑bucket
+low/mid/high RMS for the color heat‑map, 1 per 512 samples) · `error {message}` (worklet latched
+to passthrough).
 
 Absolute sample positions address the ring buffer (`src/dsp/ring-buffer.ts`); cues and
 waveform buckets use the same addressing (`PeakStore` in `src/audio/transport.ts`).
