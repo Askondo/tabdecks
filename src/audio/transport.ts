@@ -129,6 +129,7 @@ export class DeckTransport {
   private reacquire = false;
   private readonly sampleRate: number;
 
+
   constructor(ctx: AudioContext) {
     this.sampleRate = ctx.sampleRate;
     this.peaks = new PeakStore(HISTORY_SECONDS * ctx.sampleRate);

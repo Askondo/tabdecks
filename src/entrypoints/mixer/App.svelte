@@ -8,6 +8,7 @@
   import SettingsPane from '@/lib/components/SettingsPane.svelte';
   import Fader from '@/lib/components/Fader.svelte';
   import Meter from '@/lib/components/Meter.svelte';
+  import PhaseMeter from '@/lib/components/PhaseMeter.svelte';
   import StatusBar from '@/lib/components/StatusBar.svelte';
   import { onMessage } from '@/messaging/router';
   import { loadSettings, saveSettings, type SettingsV2 } from '@/settings/storage';
@@ -134,6 +135,10 @@
       {#snippet failed()}<span class="panel-error">Master error</span>{/snippet}
     </svelte:boundary>
     <svelte:boundary onerror={boundaryError}>
+      <PhaseMeter {bridge} />
+      {#snippet failed()}<span class="panel-error">Phase meter error</span>{/snippet}
+    </svelte:boundary>
+    <svelte:boundary onerror={boundaryError}>
       <LinkPanel {bridge} />
       {#snippet failed()}<span class="panel-error">Link panel error</span>{/snippet}
     </svelte:boundary>
@@ -157,6 +162,19 @@
   <svelte:boundary onerror={boundaryError}>
     <div class="mix-row">
       <div class="xfade-col">
+        <div class="xf-assigns">
+          {#each ['A', 'B'] as const as dk}
+            <div class="xfassign">
+              {#each ['A', 'thru', 'B'] as const as mode (mode)}
+                <button class="xfa" class:on={bridge.xfAssign[dk] === mode}
+                  onclick={() => bridge.setXfAssign(dk, mode)}
+                  aria-label="Deck {dk} → {mode}">
+                  {mode === 'thru' ? '⊘' : mode}
+                </button>
+              {/each}
+            </div>
+          {/each}
+        </div>
         <Crossfader value={bridge.crossfade} onchange={(v) => bridge.setCrossfade(v)} />
         <CutButtons {bridge} />
       </div>
@@ -243,6 +261,30 @@
     gap: 10px;
     width: 100%;
     max-width: 520px;
+  }
+  .xf-assigns {
+    display: flex;
+    justify-content: space-between;
+  }
+  .xfassign {
+    display: flex;
+    gap: 2px;
+  }
+  .xfa {
+    width: 22px;
+    height: 22px;
+    border: 1px solid #343442;
+    background: transparent;
+    color: #9aa0b4;
+    font-size: 11px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .xfa.on {
+    background: #4f7cff;
+    border-color: #4f7cff;
+    color: #fff;
+    font-weight: 700;
   }
   .master {
     width: 180px;

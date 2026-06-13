@@ -24,7 +24,7 @@
 
   function startEdit() {
     editing = true;
-    editValue = grid.bpm?.toFixed(1) ?? '';
+    editValue = grid.bpm != null ? String(Math.round(grid.bpm)) : '';
   }
 
   function commitEdit() {
@@ -33,18 +33,17 @@
     if (Number.isFinite(v) && v >= 30 && v <= 300) bridge.setManualBpm(deck, v);
   }
 
-  // One beat in ms (for the coarse onset nudge); 0 when no grid.
-  const beatMs = $derived(grid.bpm ? 60000 / grid.bpm : 0);
   // Current playing tempo = detected BPM × playback rate (sync/varispeed).
   const effectiveBpm = $derived(grid.bpm !== null ? grid.bpm * t.rate : null);
-  const rateShifted = $derived(effectiveBpm !== null && Math.abs(t.rate - 1) > 1e-3);
+  const syncEngaged = $derived(bridge.sync.engaged[deck]);
+  const rateShifted = $derived(effectiveBpm !== null && (syncEngaged || Math.abs(t.rate - 1) > 1e-3));
 
   const confColor = $derived(
     grid.source === 'manual' ? '#facc15' : grid.confidence > 0.5 ? '#4ade80' : grid.confidence > 0.2 ? '#f59e0b' : '#6b7088',
   );
 </script>
 
-<div class="bpm">
+<div class="bpm" class:mirror={deck === 'B'}>
   <span class="led" class:lit={beatLit}></span>
 
   {#if editing}
@@ -61,11 +60,13 @@
       }}
     />
   {:else}
+    <button class="mini bpm-dec" onclick={() => bridge.incrementBpm(deck, -1)} disabled={grid.bpm === null} title="BPM −1">−</button>
     <button class="value" ondblclick={startEdit} title="Detected BPM — double-click to set manually">
-      {grid.bpm ? grid.bpm.toFixed(1) : '—'}
+      {grid.bpm != null ? Math.round(grid.bpm) : '—'}
     </button>
+    <button class="mini bpm-inc" onclick={() => bridge.incrementBpm(deck, +1)} disabled={grid.bpm === null} title="BPM +1">+</button>
     {#if rateShifted}
-      <span class="current" title="Current playing tempo (detected × rate)">→ {effectiveBpm!.toFixed(1)}</span>
+      <span class="current" title="Current playing tempo (detected × rate)">→ {Math.round(effectiveBpm!)}</span>
     {/if}
   {/if}
   <span class="conf" style="background:{confColor}" title="Grid confidence ({grid.source})"></span>
@@ -77,12 +78,6 @@
   {#if grid.source === 'manual'}
     <button class="mini" onclick={() => bridge.clearManualBpm(deck)} title="Back to auto detection">AUTO</button>
   {/if}
-  <span class="nudge" title="Nudge the onset/grid: ◀▶ fine (10 ms), ◀◀▶▶ a whole beat">
-    <button class="mini" onclick={() => bridge.nudgeGrid(deck, -beatMs)} disabled={!beatMs} title="Onset back one beat">◀◀</button>
-    <button class="mini" onclick={() => bridge.nudgeGrid(deck, -10)} title="Onset earlier 10 ms">◀</button>
-    <button class="mini" onclick={() => bridge.nudgeGrid(deck, 10)} title="Onset later 10 ms">▶</button>
-    <button class="mini" onclick={() => bridge.nudgeGrid(deck, beatMs)} disabled={!beatMs} title="Onset forward one beat">▶▶</button>
-  </span>
 </div>
 
 <style>
@@ -156,8 +151,7 @@
     background: #4f7cff;
     color: #fff;
   }
-  .nudge {
-    display: flex;
-    gap: 2px;
+  .bpm.mirror {
+    flex-direction: row-reverse;
   }
 </style>

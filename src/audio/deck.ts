@@ -66,6 +66,7 @@ export class Deck {
 
   attach(stream: MediaStream, title: string): void {
     this.detachSource();
+    this.transport.grid.clearManual();
     this.stream = stream;
     this.source = this.ctx.createMediaStreamSource(stream);
     this.source.connect(this.transport.node);

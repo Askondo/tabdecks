@@ -31,7 +31,6 @@
     bridge.setRate(deck, grid.bpm !== null ? v / grid.bpm : 1 + v / 100);
   }
   function nudgeTempo(delta: number) {
-    if (synced) return;
     setTempo(Math.max(tempoMin, Math.min(tempoMax, tempoValue + delta)));
   }
 
@@ -89,7 +88,7 @@
     </div>
 
     <div class="tempo-group">
-      <button class="nudge" disabled={synced} onclick={() => nudgeTempo(-0.1)}>−</button>
+      <button class="nudge" onclick={() => nudgeTempo(-1)}>−</button>
       <Fader
         label="Tempo"
         value={tempoValue}
@@ -101,7 +100,7 @@
         format={tempoFormat}
         onchange={setTempo}
       />
-      <button class="nudge" disabled={synced} onclick={() => nudgeTempo(0.1)}>+</button>
+      <button class="nudge" onclick={() => nudgeTempo(1)}>+</button>
     </div>
   </div>
 

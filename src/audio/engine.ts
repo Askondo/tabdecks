@@ -331,6 +331,7 @@ export class AudioEngine {
       const beatSamples = t.grid.beatSamples ?? this.ctx.sampleRate; // 1 s fallback w/o grid
       const pos = s.mode === 'live' ? s.written : s.readPos;
       t.seekAbs(pos + beats * beatSamples);
+      if (this.sync.isEngaged(deck)) this.sync.resetLoop(deck);
     });
   }
 

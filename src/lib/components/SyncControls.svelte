@@ -31,7 +31,7 @@
     class="phasebtn"
     disabled={!hasGrid || isMaster}
     onclick={() => bridge.phaseSnap(deck)}
-    title="Snap beats to the master now (hard phase align)"
+    title="Beatmatch: sync tempo + align phase to master"
   >
     PHASE
   </button>

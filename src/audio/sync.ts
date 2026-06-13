@@ -121,7 +121,7 @@ export class SyncEngine {
       const masterGrid = this.masterClock?.grid();
       const deckBpm = this.transports[deck].grid.state.bpm;
       if (masterGrid && deckBpm !== null) {
-        const ratio = Math.round(masterGrid.bpm) / Math.round(deckBpm);
+        const ratio = masterGrid.bpm / deckBpm;
         const lo = 1 - this.cfg.maxDev;
         const hi = 1 + this.cfg.maxDev;
         this.transports[deck].setRate(Math.min(hi, Math.max(lo, ratio)));
@@ -167,12 +167,11 @@ export class SyncEngine {
       // grids stay aligned and it resumes cleanly on the other side.
       if (t.inGapNow()) continue;
 
-      const deckPos = s.mode === 'live' ? s.written : s.readPos;
-      const roundedMasterGrid: GridSnapshot = { bpm: Math.round(masterGrid.bpm), anchor: masterGrid.anchor };
+      const deckPos = s.readPos;
       const out = pllStep(
         this.pll[deck],
         {
-          masterGrid: roundedMasterGrid,
+          masterGrid,
           masterPos: masterState.pos,
           masterRate: masterState.rate,
           deckGrid: { bpm: g.bpm, anchor: g.anchor },
@@ -201,11 +200,17 @@ export class SyncEngine {
     const s = t.status;
     if (!masterGrid || !masterState || g.bpm === null || g.anchor === null || !s) return null;
 
-    const deckPos = s.mode === 'live' ? s.written : s.readPos;
+    const deckPos = s.readPos;
     const deckPeriod = (60 / g.bpm) * this.sampleRate;
-    const masterPeriod = (60 / Math.round(masterGrid.bpm)) * this.sampleRate;
+    const masterPeriod = (60 / masterGrid.bpm) * this.sampleRate;
     const masterPhase = (((masterState.pos - masterGrid.anchor) / masterPeriod) % 1 + 1) % 1;
     const deckPhase = (((deckPos - g.anchor) / deckPeriod) % 1 + 1) % 1;
-    return deckPos + phaseSnapOffset(masterPhase, deckPhase, deckPeriod);
+    const snapOffset = phaseSnapOffset(masterPhase, deckPhase, deckPeriod);
+    const snapTarget = deckPos + snapOffset;
+    // In live mode can't seek past the write head; go back one beat period instead.
+    if (s.mode === 'live' && snapTarget > s.written) {
+      return snapTarget - deckPeriod;
+    }
+    return snapTarget;
   }
 }

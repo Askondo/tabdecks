@@ -100,37 +100,44 @@ describe('BeatGrid tap + nudge + modes', () => {
   });
 });
 
-describe('BeatGrid re-lock latch', () => {
-  // First confident estimate locks immediately.
+describe('BeatGrid BPM lock', () => {
   function locked(bpm = 120): BeatGrid {
     const g = new BeatGrid(SR);
     g.updateFromDetection({ bpm, anchorFrame: 1000, confidence: 0.8 }, 0);
     return g;
   }
 
-  it('holds the locked tempo through divergent detections under 5 s', () => {
+  it('locks BPM on first detection and sets bpmIsLocked', () => {
     const g = locked(120);
-    // A different tempo (150) shows up but only for ~2 s → ignored.
+    expect(g.state.bpm).toBe(120);
+    expect(g.bpmIsLocked).toBe(true);
+  });
+
+  it('holds the locked tempo through divergent detections', () => {
+    const g = locked(120);
     g.updateFromDetection({ bpm: 150, anchorFrame: 200, confidence: 0.8 }, 1 * SR);
     g.updateFromDetection({ bpm: 150, anchorFrame: 300, confidence: 0.8 }, 2 * SR);
-    expect(g.state.bpm).toBeCloseTo(120, 5);
+    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 10 * SR);
+    expect(g.state.bpm).toBe(120);
   });
 
-  it('re-locks once a consistent divergent tempo holds for ≥5 s', () => {
+  it('re-locks to a new tempo after unlockBpmDetection()', () => {
     const g = locked(120);
-    g.updateFromDetection({ bpm: 150, anchorFrame: 200, confidence: 0.8 }, 1 * SR); // candidate starts
-    g.updateFromDetection({ bpm: 150, anchorFrame: 300, confidence: 0.8 }, 4 * SR); // still waiting
-    expect(g.state.bpm).toBeCloseTo(120, 5);
-    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 6.5 * SR); // ≥5 s held
-    expect(g.state.bpm).toBeCloseTo(150, 5);
+    g.unlockBpmDetection();
+    expect(g.bpmIsLocked).toBe(false);
+    expect(g.state.bpm).toBeNull();
+    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 1 * SR);
+    expect(g.state.bpm).toBe(150);
+    expect(g.bpmIsLocked).toBe(true);
   });
 
-  it('ignores a brief divergent blip that does not persist', () => {
+  it('clearManual resets bpmLocked so auto re-detects freely', () => {
     const g = locked(120);
-    g.updateFromDetection({ bpm: 150, anchorFrame: 200, confidence: 0.8 }, 1 * SR); // blip
-    g.updateFromDetection({ bpm: 120, anchorFrame: 300, confidence: 0.8 }, 2 * SR); // back to steady
-    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 3 * SR); // new candidate
-    g.updateFromDetection({ bpm: 120, anchorFrame: 500, confidence: 0.8 }, 4 * SR); // steady again
-    expect(g.state.bpm).toBeCloseTo(120, 5);
+    g.setManualBpm(130);
+    g.clearManual();
+    expect(g.bpmIsLocked).toBe(false);
+    g.updateFromDetection({ bpm: 140, anchorFrame: 500, confidence: 0.8 }, 0);
+    expect(g.state.bpm).toBe(140);
+    expect(g.bpmIsLocked).toBe(true);
   });
 });

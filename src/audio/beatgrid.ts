@@ -12,6 +12,8 @@ export interface BeatGridState {
   phraseBars: number | null;
   /** Beat-of-bar (0..3) carrying the downbeat, or null. */
   downbeatOffset: number | null;
+  /** True once auto-detection has locked; clears only after silence unlock. */
+  bpmLocked: boolean;
 }
 
 /**
@@ -29,18 +31,10 @@ export class BeatGrid {
   private confidence = 0;
   private source: 'auto' | 'manual' = 'auto';
   private taps: number[] = [];
-
-  /** Re-lock latch: a divergent tempo must persist before we adopt it. */
-  private candidateBpm: number | null = null;
-  private candidateSince = 0;
+  private bpmLocked = false;
 
   private phraseBars: number | null = null;
   private downbeatOffset: number | null = null;
-
-  /** A different tempo must hold this long before the grid re-locks to it. */
-  private static readonly RELOCK_SECONDS = 5;
-  /** Tempos within this fraction are "the same". */
-  private static readonly SAME_TEMPO_TOL = 0.04;
 
   onChange: (() => void) | null = null;
 
@@ -54,8 +48,11 @@ export class BeatGrid {
       source: this.source,
       phraseBars: this.phraseBars,
       downbeatOffset: this.downbeatOffset,
+      bpmLocked: this.bpmLocked,
     };
   }
+
+  get bpmIsLocked(): boolean { return this.bpmLocked; }
 
   /** Store detected phrase length + downbeat (from src/dsp/phrase.ts). */
   setPhrase(downbeatOffset: number, phraseBars: number): void {
@@ -83,7 +80,7 @@ export class BeatGrid {
    * - Beyond ±4%: only re-grid once a *consistent* divergent tempo has held for
    *   RELOCK_SECONDS; otherwise keep the current grid steady.
    */
-  updateFromDetection(est: TempoEstimate, nowSample: number): void {
+  updateFromDetection(est: TempoEstimate, _nowSample: number): void {
     if (this.source === 'manual') return;
     if (est.confidence < 0.2) {
       this.confidence = Math.max(0, this.confidence - 0.1); // decay, keep grid
@@ -92,38 +89,32 @@ export class BeatGrid {
     }
 
     const newAnchor = est.anchorFrame * ONSET_HOP + ONSET_HOP / 2;
-    const tol = BeatGrid.SAME_TEMPO_TOL;
 
     if (this.bpm === null) {
-      // First lock.
-      this.bpm = est.bpm;
+      // First lock (or re-lock after silence unlock).
+      this.bpm = Math.round(est.bpm);
       this.anchor = newAnchor;
       this.confidence = est.confidence;
-      this.candidateBpm = null;
-    } else if (Math.abs(est.bpm - this.bpm) / this.bpm < tol) {
-      // Same tempo: blend BPM; keep phase unless it drifted audibly.
-      this.bpm = 0.8 * this.bpm + 0.2 * est.bpm;
+      this.bpmLocked = true;
+    } else {
+      // BPM frozen — phase-correct only.
       const period = this.beatSamples!;
       const phaseErr = this.phaseErrorSamples(newAnchor, period);
       if (Math.abs(phaseErr) > 0.03 * this.sampleRate) this.anchor = newAnchor;
       this.confidence = est.confidence;
-      this.candidateBpm = null;
-    } else if (
-      this.candidateBpm === null ||
-      Math.abs(est.bpm - this.candidateBpm) / this.candidateBpm >= tol
-    ) {
-      // New / inconsistent divergent tempo — start (or restart) the timer.
-      this.candidateBpm = est.bpm;
-      this.candidateSince = nowSample;
-    } else if ((nowSample - this.candidateSince) / this.sampleRate >= BeatGrid.RELOCK_SECONDS) {
-      // The divergent tempo has held long enough — re-grid to it.
-      this.bpm = est.bpm;
-      this.anchor = newAnchor;
-      this.confidence = est.confidence;
-      this.candidateBpm = null;
     }
-    // else: divergent but not yet sustained — hold the current grid steady.
 
+    this.onChange?.();
+  }
+
+  /** Allow fresh BPM detection after silence. Clears BPM so the next confident
+   *  estimate goes through the first-lock path and re-sets bpmLocked. */
+  unlockBpmDetection(): void {
+    if (this.source === 'manual') return;
+    this.bpmLocked = false;
+    this.bpm = null;
+    this.anchor = null;
+    this.confidence = 0;
     this.onChange?.();
   }
 
@@ -136,7 +127,7 @@ export class BeatGrid {
   // ── Manual control ───────────────────────────────────────────────────────
 
   setManualBpm(bpm: number, anchor?: number): void {
-    this.bpm = Math.min(300, Math.max(30, bpm));
+    this.bpm = Math.min(300, Math.max(30, Math.round(bpm)));
     if (anchor !== undefined) this.anchor = anchor;
     this.anchor ??= 0;
     this.source = 'manual';
@@ -151,7 +142,7 @@ export class BeatGrid {
     this.bpm = null;
     this.anchor = null;
     this.confidence = 0;
-    this.candidateBpm = null;
+    this.bpmLocked = false;
     this.onChange?.();
   }
 
@@ -194,6 +185,19 @@ export class BeatGrid {
   nearestBeat(absSample: number): number | null {
     const idx = this.beatIndexAt(absSample);
     return idx === null ? null : this.sampleAtBeat(Math.round(idx));
+  }
+
+  /** Absolute sample of the nearest bar-1 (downbeat) in beatsPerBar-beat bars.
+   *  Falls back to nearestBeat when downbeatOffset is unknown (phrase detection
+   *  not yet run), so the snap is at least grid-aligned rather than wrong-bar. */
+  nearestBarStart(absSample: number, beatsPerBar = 4): number | null {
+    const idx = this.beatIndexAt(absSample);
+    if (idx === null) return null;
+    if (this.downbeatOffset === null) return this.nearestBeat(absSample);
+    const offset = this.downbeatOffset;
+    const shifted = idx - offset;
+    const barIdx = Math.round(shifted / beatsPerBar) * beatsPerBar;
+    return this.sampleAtBeat(barIdx + offset);
   }
 
   /** Next quantum boundary STRICTLY after absSample. quantumBeats e.g. 0.25–4. */

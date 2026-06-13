@@ -23,27 +23,24 @@
   const analyser = bridge.engine.decks[deck].analyser;
 </script>
 
-<section class="deck" class:live={state.status === 'live'} class:mirror={deck === 'B'} data-deck={deck}>
-  <div class="deck-main">
-  <header>
-    <div class="head-row">
+<section class="deck" class:live={state.status === 'live'} data-deck={deck}>
+  <header class="header-row" class:mirror={deck === 'B'}>
+    <div class="deck-label">
       <h2>Deck {deck}</h2>
-      <BpmDisplay {bridge} {deck} />
+      <p class="status {state.status}" title={state.error ?? state.title}>
+        {#if state.status === 'empty'}
+          No tab assigned
+        {:else if state.status === 'live'}
+          ● {state.title}
+        {:else if state.status === 'disconnected'}
+          Disconnected — {state.title}
+        {:else}
+          Error: {state.error}
+        {/if}
+      </p>
     </div>
-    <div class="sync-row" class:mirror={deck === 'B'}>
+    <div class="sync-group">
       <SyncControls {bridge} {deck} />
-      <div class="xfassign" title="Crossfader assign: A side · thru (always on) · B side">
-        {#each ['A', 'thru', 'B'] as const as mode (mode)}
-          <button
-            class="xfa"
-            class:on={bridge.xfAssign[deck] === mode}
-            onclick={() => bridge.setXfAssign(deck, mode)}
-            aria-label="Assign deck {deck} to {mode}"
-          >
-            {mode === 'thru' ? '⊘' : mode}
-          </button>
-        {/each}
-      </div>
       <button
         class="pfl"
         class:on={bridge.routing.pfl[deck]}
@@ -53,17 +50,9 @@
         🎧
       </button>
     </div>
-    <p class="status {state.status}" title={state.error ?? state.title}>
-      {#if state.status === 'empty'}
-        No tab assigned
-      {:else if state.status === 'live'}
-        ● {state.title}
-      {:else if state.status === 'disconnected'}
-        Disconnected — {state.title}
-      {:else}
-        Error: {state.error}
-      {/if}
-    </p>
+    <div class="bpm-group">
+      <BpmDisplay {bridge} {deck} />
+    </div>
   </header>
 
   <WaveformStrip {bridge} {deck} />
@@ -71,16 +60,14 @@
 
   <EqSection {bridge} {deck} />
 
-  <TransportControls {bridge} {deck} />
-
-  <div class="fx-slots">
-    {#each Array.from({ length: FX_SLOTS }, (_, i) => i) as slot (slot)}
-      <FxSlot {bridge} {deck} {slot} />
-    {/each}
-  </div>
-  </div><!-- end deck-main -->
-
-  <div class="controls">
+  <div class="controls-row">
+    <Meter {analyser} />
+    <Fader
+      label="Vol"
+      value={bridge.faders[deck]}
+      vertical
+      onchange={(v) => bridge.setFader(deck, v)}
+    />
     <Fader
       label="Trim"
       value={bridge.trims[deck]}
@@ -89,13 +76,14 @@
       vertical
       onchange={(v) => bridge.setTrim(deck, v)}
     />
-    <Fader
-      label="Vol"
-      value={bridge.faders[deck]}
-      vertical
-      onchange={(v) => bridge.setFader(deck, v)}
-    />
-    <Meter {analyser} />
+  </div>
+
+  <TransportControls {bridge} {deck} />
+
+  <div class="fx-slots">
+    {#each Array.from({ length: FX_SLOTS }, (_, i) => i) as slot (slot)}
+      <FxSlot {bridge} {deck} {slot} />
+    {/each}
   </div>
 </section>
 
@@ -106,19 +94,8 @@
     padding: 14px;
     background: #16161e;
     display: flex;
-    flex-direction: row;
-    align-items: stretch;
-    gap: 12px;
-  }
-  .deck-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
     flex-direction: column;
     gap: 12px;
-  }
-  .deck.mirror .controls {
-    order: -1;
   }
   .deck.live[data-deck='A'] {
     border-color: #2563eb;
@@ -126,45 +103,37 @@
   .deck.live[data-deck='B'] {
     border-color: #d97706;
   }
-  h2 {
-    margin: 0 0 6px;
-    font-size: 14px;
-    color: #c9cde0;
-  }
-  .head-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 10px;
-  }
-  .sync-row {
+  /* Single header row: deck-label | sync-group | bpm-group.
+     Mirror (deck B) reverses so bpm-group is on the inner (left) edge. */
+  .header-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
   }
-  .sync-row.mirror {
+  .header-row.mirror {
     flex-direction: row-reverse;
   }
-  .xfassign {
+  .deck-label {
     display: flex;
+    flex-direction: column;
     gap: 2px;
+    min-width: 0;
   }
-  .xfa {
-    width: 22px;
-    height: 22px;
-    border: 1px solid #343442;
-    background: transparent;
-    color: #9aa0b4;
-    font-size: 11px;
-    border-radius: 4px;
-    cursor: pointer;
+  h2 {
+    margin: 0;
+    font-size: 14px;
+    color: #c9cde0;
   }
-  .xfa.on {
-    background: #4f7cff;
-    border-color: #4f7cff;
-    color: #fff;
-    font-weight: 700;
+  .sync-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .bpm-group {
+    flex-shrink: 0;
   }
   .pfl {
     padding: 3px 7px;
@@ -186,7 +155,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 100%;
+    max-width: 200px;
   }
   .status.live {
     color: #4ade80;
@@ -194,10 +163,12 @@
   .status.error {
     color: #f87171;
   }
-  .controls {
+  .controls-row {
     display: flex;
+    flex-direction: row;
     justify-content: center;
-    gap: 28px;
+    align-items: center;
+    gap: 24px;
   }
   .fx-slots {
     display: flex;

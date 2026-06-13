@@ -53,6 +53,33 @@
       ctx2d.fillRect(x, (h - bar) / 2, 1, bar);
     }
 
+    // Bottom-anchored beat/bar/phrase grid markers.
+    const grid = bridge.grids[deck];
+    if (grid.bpm !== null && grid.anchor !== null) {
+      const period = (60 / grid.bpm) * SR;
+      const offset = grid.downbeatOffset ?? 0;
+      const phraseBars = grid.phraseBars ?? 16;
+      const firstBeat = Math.ceil((from - grid.anchor) / period);
+      const lastBeat  = Math.floor((to   - grid.anchor) / period);
+      for (let b = firstBeat; b <= lastBeat; b++) {
+        const x = ((grid.anchor + b * period - from) / span) * w;
+        const beatInBar = ((b - offset) % 4 + 4) % 4;
+        const barIndex  = Math.floor((b - offset) / 4);
+        const isBar1    = beatInBar === 0;
+        const isPhrase1 = isBar1 && barIndex % phraseBars === 0;
+        if (isPhrase1) {
+          ctx2d.fillStyle = 'rgba(255,255,255,0.75)';
+          ctx2d.fillRect(x, h - 6, 1, 6);
+        } else if (isBar1) {
+          ctx2d.fillStyle = 'rgba(255,255,255,0.40)';
+          ctx2d.fillRect(x, h - 4, 1, 4);
+        } else {
+          ctx2d.fillStyle = 'rgba(255,255,255,0.10)';
+          ctx2d.fillRect(x, h - 2, 1, 2);
+        }
+      }
+    }
+
     // Bar-loop region (same green as the detail strip)
     if (t.loopStart !== null && t.loopEnd !== null && t.loopEnd > from && t.loopStart < to) {
       const x0 = ((Math.max(t.loopStart, from) - from) / span) * w;

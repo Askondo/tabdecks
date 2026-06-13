@@ -31,7 +31,7 @@ export const DEFAULT_PLL: PllConfig = {
   kI: 0.02,
   errLp: 0.45,
   integralClamp: 0.08,
-  maxDev: 0.08,
+  maxDev: 0.25,
 };
 
 /** Per-deck loop-filter state. Reset on (dis)engage and after a phase snap. */
