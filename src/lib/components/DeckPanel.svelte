@@ -23,13 +23,14 @@
   const analyser = bridge.engine.decks[deck].analyser;
 </script>
 
-<section class="deck" class:live={state.status === 'live'} data-deck={deck}>
+<section class="deck" class:live={state.status === 'live'} class:mirror={deck === 'B'} data-deck={deck}>
+  <div class="deck-main">
   <header>
     <div class="head-row">
       <h2>Deck {deck}</h2>
       <BpmDisplay {bridge} {deck} />
     </div>
-    <div class="sync-row">
+    <div class="sync-row" class:mirror={deck === 'B'}>
       <SyncControls {bridge} {deck} />
       <div class="xfassign" title="Crossfader assign: A side · thru (always on) · B side">
         {#each ['A', 'thru', 'B'] as const as mode (mode)}
@@ -77,6 +78,7 @@
       <FxSlot {bridge} {deck} {slot} />
     {/each}
   </div>
+  </div><!-- end deck-main -->
 
   <div class="controls">
     <Fader
@@ -104,8 +106,19 @@
     padding: 14px;
     background: #16161e;
     display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    gap: 12px;
+  }
+  .deck-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  .deck.mirror .controls {
+    order: -1;
   }
   .deck.live[data-deck='A'] {
     border-color: #2563eb;
@@ -129,6 +142,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .sync-row.mirror {
+    flex-direction: row-reverse;
   }
   .xfassign {
     display: flex;

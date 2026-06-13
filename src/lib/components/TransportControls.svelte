@@ -13,6 +13,7 @@
   }
   let { bridge, deck }: Props = $props();
 
+  const mirror = $derived(deck === 'B');
   const t = $derived(bridge.transport[deck]);
   const recording = $derived(t.trackStart !== null && t.trackEnd === null);
   // While sync-engaged the PLL drives the rate — the dial reflects it, read-only.
@@ -28,6 +29,10 @@
     grid.bpm !== null ? v.toFixed(0) : `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`;
   function setTempo(v: number) {
     bridge.setRate(deck, grid.bpm !== null ? v / grid.bpm : 1 + v / 100);
+  }
+  function nudgeTempo(delta: number) {
+    if (synced) return;
+    setTempo(Math.max(tempoMin, Math.min(tempoMax, tempoValue + delta)));
   }
 
   function hold(action: (down: boolean) => void) {
@@ -50,7 +55,7 @@
 </script>
 
 <div class="transport">
-  <div class="row gestures">
+  <div class="row gestures" class:mirror>
     <div class="gesture">
       <button class="hold brake" class:active={t.braking} {...hold((d) => bridge.brake(deck, d))}>
         BRAKE
@@ -83,20 +88,24 @@
       {#if synced}<span class="auto" title="Rate is driven by sync — read-only">AUTO</span>{/if}
     </div>
 
-    <Fader
-      label="Tempo"
-      value={tempoValue}
-      min={tempoMin}
-      max={tempoMax}
-      step={1}
-      vertical
-      disabled={synced}
-      format={tempoFormat}
-      onchange={setTempo}
-    />
+    <div class="tempo-group">
+      <button class="nudge" disabled={synced} onclick={() => nudgeTempo(-0.1)}>−</button>
+      <Fader
+        label="Tempo"
+        value={tempoValue}
+        min={tempoMin}
+        max={tempoMax}
+        step={0.1}
+        vertical
+        disabled={synced}
+        format={tempoFormat}
+        onchange={setTempo}
+      />
+      <button class="nudge" disabled={synced} onclick={() => nudgeTempo(0.1)}>+</button>
+    </div>
   </div>
 
-  <div class="row playback">
+  <div class="row playback" class:mirror>
     <button class="btn" onclick={() => bridge.togglePlay(deck)} title="Pause holds the deck — the tab keeps playing into the buffer">
       {t.playing ? '⏸' : '▶'}
     </button>
@@ -261,6 +270,31 @@
   }
   .behind.islive {
     color: #4ade80;
+  }
+  .mirror {
+    flex-direction: row-reverse;
+  }
+  .tempo-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .nudge {
+    width: 22px;
+    height: 18px;
+    border-radius: 4px;
+    border: 1px solid #343442;
+    background: #20202a;
+    color: #9aa0b4;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+  }
+  .nudge:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
   .spacer {
     flex: 1;

@@ -96,11 +96,11 @@ export class EngineBridge {
     B: initialTransport(),
   });
   grids = $state<Record<DeckId, BeatGridState>>({
-    A: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null },
-    B: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null },
+    A: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null, bpmLocked: false },
+    B: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null, bpmLocked: false },
   });
   crossfade = $state(0.5);
-  xfAssign = $state<Record<DeckId, XfAssign>>({ A: 'A', B: 'B' });
+  xfAssign = $state<Record<DeckId, XfAssign>>({ A: 'thru', B: 'thru' });
   master = $state(1);
   needsResume = $state(false);
   lastError = $state('');
@@ -206,7 +206,7 @@ export class EngineBridge {
   }
 
   seekAbs(deck: DeckId, pos: number): void {
-    this.engine.seekAbs(deck, pos);
+    this.engine.waveformSeek(deck, pos);
   }
 
   jumpLive(deck: DeckId): void {
@@ -366,6 +366,10 @@ export class EngineBridge {
 
   clearManualBpm(deck: DeckId): void {
     this.engine.clearManualBpm(deck);
+  }
+
+  incrementBpm(deck: DeckId, delta: 1 | -1): void {
+    this.engine.incrementBpm(deck, delta);
   }
 
   nudgeGrid(deck: DeckId, ms: number): void {

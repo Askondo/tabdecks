@@ -115,6 +115,18 @@ export class SyncEngine {
       // A deck can't be its own master — fall back to the other deck.
       this.setMaster(deck === 'A' ? 'B' : 'A');
     }
+    // Pre-set base rate for newly engaged slave decks so tempo matches
+    // from the first tick rather than ramping up slowly from 1.0.
+    if (on && this.master !== deck) {
+      const masterGrid = this.masterClock?.grid();
+      const deckBpm = this.transports[deck].grid.state.bpm;
+      if (masterGrid && deckBpm !== null) {
+        const ratio = Math.round(masterGrid.bpm) / Math.round(deckBpm);
+        const lo = 1 - this.cfg.maxDev;
+        const hi = 1 + this.cfg.maxDev;
+        this.transports[deck].setRate(Math.min(hi, Math.max(lo, ratio)));
+      }
+    }
     this.onChange?.();
   }
 
@@ -137,11 +149,16 @@ export class SyncEngine {
       const s = t.status;
       if (g.bpm === null || g.anchor === null || !s) continue;
 
-      // Trust gate: stop correcting (and release to 1×) on weak grids.
+      // Trust gate: on weak grids, coast if BPM was previously locked (gap/drop),
+      // or release to 1× if the grid never had a confident lock.
       if (g.source === 'auto' && g.confidence < 0.25) {
-        t.setRate(1);
-        this.resetLoop(deck);
-        this.error[deck] = NaN;
+        if (g.bpmLocked) {
+          this.error[deck] = NaN; // hold current rate through transient low confidence
+        } else {
+          t.setRate(1);
+          this.resetLoop(deck);
+          this.error[deck] = NaN;
+        }
         continue;
       }
 
@@ -151,10 +168,11 @@ export class SyncEngine {
       if (t.inGapNow()) continue;
 
       const deckPos = s.mode === 'live' ? s.written : s.readPos;
+      const roundedMasterGrid: GridSnapshot = { bpm: Math.round(masterGrid.bpm), anchor: masterGrid.anchor };
       const out = pllStep(
         this.pll[deck],
         {
-          masterGrid,
+          masterGrid: roundedMasterGrid,
           masterPos: masterState.pos,
           masterRate: masterState.rate,
           deckGrid: { bpm: g.bpm, anchor: g.anchor },
@@ -185,7 +203,7 @@ export class SyncEngine {
 
     const deckPos = s.mode === 'live' ? s.written : s.readPos;
     const deckPeriod = (60 / g.bpm) * this.sampleRate;
-    const masterPeriod = (60 / masterGrid.bpm) * this.sampleRate;
+    const masterPeriod = (60 / Math.round(masterGrid.bpm)) * this.sampleRate;
     const masterPhase = (((masterState.pos - masterGrid.anchor) / masterPeriod) % 1 + 1) % 1;
     const deckPhase = (((deckPos - g.anchor) / deckPeriod) % 1 + 1) % 1;
     return deckPos + phaseSnapOffset(masterPhase, deckPhase, deckPeriod);

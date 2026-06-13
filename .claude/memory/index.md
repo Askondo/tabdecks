@@ -14,6 +14,7 @@ _(none yet — cross-cutting concepts: capture handshake, transport modes, FX co
 
 - [2026-06-13](sessions/2026-06-13.md) — initial build, all phases; biquad-Q-in-dB gotcha; node-web-audio-api render tests
 - [2026-06-13-sync-waveforms-drops](sessions/2026-06-13-sync-waveforms-drops.md) — PLL PI loop filter (deck-B wobble), hard phase-snap, 16-bar/overview/heat-map waveforms, drop/phrase tempo detection, latency/recording/crossfader-assign/layout
+- [2026-06-13-ui-mirror-sync-accuracy](sessions/2026-06-13-ui-mirror-sync-accuracy.md) — BPM ratio rounding fix (exact match), deck-B mirror layout, tempo nudge ±0.1, faders on inner edge, xfAssign default thru
 
 ## Conventions
 

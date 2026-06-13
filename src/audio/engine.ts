@@ -293,6 +293,30 @@ export class AudioEngine {
     });
   }
 
+  /** Waveform-click seek: always snaps to the nearest bar-1 (downbeat) and
+   *  fires immediately — no quantize scheduling, no phase carry-over. */
+  waveformSeek(deck: DeckId, pos: number): void {
+    this.guard('waveformSeek', () => {
+      const t = this.decks[deck].transport;
+      const snap = t.grid.nearestBarStart(pos) ?? pos;
+      t.seekAbs(snap);
+    });
+  }
+
+  /** Increment (or decrement) the deck's BPM by 1. Always results in an integer
+   *  BPM. If the deck is a sync slave, disengages sync first so the manual BPM
+   *  takes effect without the PLL immediately fighting it. */
+  incrementBpm(deck: DeckId, delta: 1 | -1): void {
+    this.guard('incrementBpm', () => {
+      if (this.sync.isEngaged(deck) && this.sync.status.master !== deck) {
+        this.setSync(deck, false);
+      }
+      const grid = this.decks[deck].transport.grid;
+      const next = Math.round(grid.state.bpm ?? 120) + delta;
+      grid.setManualBpm(Math.max(30, Math.min(300, next)));
+    });
+  }
+
   jumpLive(deck: DeckId): void {
     this.guard('jumpLive', () => this.decks[deck].transport.jumpLive());
   }
@@ -421,14 +445,28 @@ export class AudioEngine {
     await this.routing.pickCueDevice();
   }
 
-  /** One-shot phase alignment (no continuous lock). */
-  /** Hard phase-snap: seek the deck so its beats align with the master now. */
+  /** Beatmatch: engage sync, set tempo ratio immediately, then align phase. */
   phaseSnap(deck: DeckId): void {
     this.guard('phaseSnap', () => {
+      // Engage sync so the PLL holds the lock after this snap.
+      if (!this.sync.isEngaged(deck)) {
+        this.setSync(deck, true);
+      }
+      // Pre-set the base rate immediately so tempo matches before PLL converges.
+      const masterId = this.sync.status.master;
+      if (masterId !== 'link') {
+        const masterBpm = this.decks[masterId as DeckId].transport.grid.state.bpm;
+        const deckBpm   = this.decks[deck].transport.grid.state.bpm;
+        if (masterBpm !== null && deckBpm !== null) {
+          const ratio = Math.round(masterBpm) / Math.round(deckBpm);
+          this.decks[deck].transport.setRate(Math.min(1.08, Math.max(0.92, ratio)));
+        }
+      }
+      // Phase align.
       const target = this.sync.phaseSnapTarget(deck);
       if (target !== null) {
         this.decks[deck].transport.seekAbs(target);
-        this.sync.resetLoop(deck); // post-snap error ≈ 0 — clear the integral
+        this.sync.resetLoop(deck);
       }
     });
   }
