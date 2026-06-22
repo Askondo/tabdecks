@@ -9,6 +9,7 @@
   import Fader from '@/lib/components/Fader.svelte';
   import Meter from '@/lib/components/Meter.svelte';
   import PhaseMeter from '@/lib/components/PhaseMeter.svelte';
+  import SyncScope from '@/lib/components/SyncScope.svelte';
   import StatusBar from '@/lib/components/StatusBar.svelte';
   import { onMessage } from '@/messaging/router';
   import { loadSettings, saveSettings, type SettingsV2 } from '@/settings/storage';
@@ -137,6 +138,10 @@
     <svelte:boundary onerror={boundaryError}>
       <PhaseMeter {bridge} />
       {#snippet failed()}<span class="panel-error">Phase meter error</span>{/snippet}
+    </svelte:boundary>
+    <svelte:boundary onerror={boundaryError}>
+      <SyncScope {bridge} />
+      {#snippet failed()}<span class="panel-error">Scope error</span>{/snippet}
     </svelte:boundary>
     <svelte:boundary onerror={boundaryError}>
       <LinkPanel {bridge} />

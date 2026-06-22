@@ -141,3 +141,45 @@ describe('BeatGrid BPM lock', () => {
     expect(g.bpmIsLocked).toBe(true);
   });
 });
+
+describe('BeatGrid sync-hold', () => {
+  it('freezes anchor + BPM while held but still tracks confidence', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
+    const anchor0 = g.state.anchor!;
+    g.setSyncHold(true);
+    // A divergent detection with a large phase drift — would normally re-snap.
+    g.updateFromDetection({ bpm: 150, anchorFrame: 99999, confidence: 0.4 }, SR);
+    expect(g.state.bpm).toBe(120); // BPM frozen
+    expect(g.state.anchor).toBe(anchor0); // anchor frozen (no relay snap)
+    expect(g.state.confidence).toBeCloseTo(0.4, 5); // confidence still tracked
+  });
+
+  it('freezes phrase/downbeat while sync-held (bar reference must not jump)', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
+    g.setPhrase(1, 16);
+    expect(g.state.downbeatOffset).toBe(1);
+    g.setSyncHold(true);
+    g.setPhrase(3, 32); // would shift the "1" by 2 beats — must be ignored while held
+    expect(g.state.downbeatOffset).toBe(1);
+    expect(g.state.phraseBars).toBe(16);
+    g.setSyncHold(false);
+    g.setPhrase(3, 32); // re-detection allowed again once unheld
+    expect(g.state.downbeatOffset).toBe(3);
+  });
+
+  it('resumes phase correction after setSyncHold(false)', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
+    const anchor0 = g.state.anchor!;
+    g.setSyncHold(true);
+    g.updateFromDetection({ bpm: 120, anchorFrame: 5000, confidence: 0.8 }, SR);
+    expect(g.state.anchor).toBe(anchor0); // still frozen while held
+    g.setSyncHold(false);
+    // A clear >30 ms phase drift now moves the anchor again (~50 ms in frames).
+    const drift = 1000 + (0.05 * SR) / 512;
+    g.updateFromDetection({ bpm: 120, anchorFrame: drift, confidence: 0.8 }, 2 * SR);
+    expect(g.state.anchor).not.toBe(anchor0);
+  });
+});

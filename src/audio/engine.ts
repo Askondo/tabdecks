@@ -2,7 +2,7 @@ import { captureTabAudio } from './capture';
 import { Crossfader, type XfAssign } from './crossfader';
 import { Deck } from './deck';
 import { MasterBus } from './master';
-import { DeckTransport, TRANSPORT_WORKLET_URL, type BandLevels } from './transport';
+import { DeckTransport, TRANSPORT_WORKLET_URL, type BandLevels, type GridDiag } from './transport';
 import { SyncEngine, type SyncStatus } from './sync';
 import { LinkClient, type LinkState } from './link-client';
 import { Routing, type RoutingState } from './routing';
@@ -23,6 +23,8 @@ export interface EngineEvents {
   transportStatus: { deck: DeckId; status: TransportStatus };
   /** Deck beat grid changed (detection update, tap, override, nudge). */
   gridChanged: { deck: DeckId; grid: BeatGridState };
+  /** Raw tempo-detection sample (pre-grid) for the diagnostics scope. */
+  gridEstimate: { deck: DeckId; diag: GridDiag };
   /** Sync engagement / master / phase-error changed. */
   syncChanged: { status: SyncStatus };
   /** Ableton Link bridge / session state changed. */
@@ -91,7 +93,7 @@ export class AudioEngine {
         // One sync tick per status cadence; deck A's tick drives the loop so
         // the PLL runs at a steady ~20 Hz regardless of which decks report.
         if (deck.id === 'A') {
-          this.sync.update();
+          this.sync.update(this.ctx.currentTime);
           this.emit('syncChanged', { status: this.sync.status });
           // Bidirectional tempo: when TabDecks leads (a deck is master) and
           // Link is connected, push the master deck's BPM into the session.
@@ -104,6 +106,7 @@ export class AudioEngine {
       };
       deck.transport.grid.onChange = () =>
         this.emit('gridChanged', { deck: deck.id, grid: deck.transport.grid.state });
+      deck.transport.onEstimate = (diag) => this.emit('gridEstimate', { deck: deck.id, diag });
     }
     this.crossfader = new Crossfader(
       this.ctx,
@@ -398,7 +401,7 @@ export class AudioEngine {
       // Hard-snap the deck's phase to the master on engage so the beats line up
       // immediately; the continuous PLL then holds the lock.
       if (on) {
-        const target = this.sync.phaseSnapTarget(deck);
+        const target = this.sync.phaseSnapTarget(deck, this.ctx.currentTime);
         if (target !== null) this.decks[deck].transport.seekAbs(target);
       }
     });
@@ -460,11 +463,13 @@ export class AudioEngine {
         const deckBpm   = this.decks[deck].transport.grid.state.bpm;
         if (masterBpm !== null && deckBpm !== null) {
           const ratio = Math.round(masterBpm) / Math.round(deckBpm);
-          this.decks[deck].transport.setRate(Math.min(1.08, Math.max(0.92, ratio)));
+          // Match tempo across the full varispeed range — not ±8 %, which would
+          // leave faster/slower tracks permanently un-matched.
+          this.decks[deck].transport.setRate(Math.min(2, Math.max(0.5, ratio)));
         }
       }
       // Phase align.
-      const target = this.sync.phaseSnapTarget(deck);
+      const target = this.sync.phaseSnapTarget(deck, this.ctx.currentTime);
       if (target !== null) {
         this.decks[deck].transport.seekAbs(target);
         this.sync.resetLoop(deck);

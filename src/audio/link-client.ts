@@ -95,9 +95,9 @@ export class LinkClient {
   masterClock(): MasterClock {
     return {
       grid: () => (this.connected && this.state.bpm > 0 ? { bpm: this.state.bpm, anchor: 0 } : null),
-      position: () => {
+      position: (ctxNow: number) => {
         if (!this.connected || this.state.bpm <= 0) return null;
-        const beat = this.estimator.beatAt(this.ctx.currentTime);
+        const beat = this.estimator.beatAt(ctxNow);
         if (!Number.isFinite(beat)) return null; // not estimated yet — don't push NaN into setRate
         const period = (60 / this.state.bpm) * this.ctx.sampleRate;
         return { pos: beat * period, rate: 1 };

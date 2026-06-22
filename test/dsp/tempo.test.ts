@@ -73,6 +73,18 @@ describe('TempoInducer accuracy', () => {
     expect(errMs).toBeLessThan(15);
   });
 
+  it('sub-frame anchor: phase is fractional and tight (< 1 frame)', () => {
+    const bpm = 120;
+    const est = induce(synth(15, bpm))!;
+    // Sub-frame comb interpolation yields a fractional anchor (the old integer
+    // comb pick could only land on whole frames = ±10.7 ms quantization).
+    expect(Number.isInteger(est.anchorFrame)).toBe(false);
+    const beatFrames = (60 / bpm) * FRAME_RATE;
+    const phase = est.anchorFrame % beatFrames;
+    const errFrames = Math.min(phase, beatFrames - phase);
+    expect(errFrames).toBeLessThan(1); // within one frame of a true beat
+  });
+
   it('tracks a tempo change within 8 seconds', () => {
     const det = new OnsetDetector(SR);
     const ind = new TempoInducer(FRAME_RATE, 8); // 8 s window for tracking

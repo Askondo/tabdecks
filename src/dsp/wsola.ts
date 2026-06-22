@@ -28,7 +28,14 @@ export class Wsola {
   private reference: Float32Array;
   /** FIFO of synthesized output per channel, awaiting consumption. */
   private queue: number[][];
+  /** Parallel FIFO: source (input) position each queued output sample came from,
+   *  so the caller can track the AUDIBLE read position (what's leaving the queue)
+   *  rather than `analysisPos` (the frame frontier, which leads it by the queue
+   *  depth + the per-hop similarity offset). */
+  private posQueue: number[] = [];
   private analysisPos = 0; // float input position (frame left)
+  /** Input position of the most recently *output* sample (audible read head). */
+  private outPos = 0;
   private primed = false;
 
   constructor(
@@ -49,15 +56,24 @@ export class Wsola {
   /** Restart synthesis at an input position (on seek / loop wrap / mode entry). */
   reset(inputPos: number): void {
     this.analysisPos = inputPos;
+    this.outPos = inputPos;
     this.primed = false;
     for (const t of this.tail) t.fill(0);
     this.reference.fill(0);
     for (const q of this.queue) q.length = 0;
+    this.posQueue.length = 0;
   }
 
-  /** Current input read position (transport mirrors this into readPos). */
+  /** Frontier input position being analyzed (leads the audible output). */
   get inputPos(): number {
     return this.analysisPos;
+  }
+
+  /** Input position of the audio currently leaving the queue — the AUDIBLE read
+   *  head. The transport mirrors this into `readPos` so phase/sync track what's
+   *  actually heard, not the look-ahead frontier. */
+  get outputPos(): number {
+    return this.outPos;
   }
 
   /** How far past inputPos a hop may read (frame + search) — used by callers
@@ -79,6 +95,9 @@ export class Wsola {
       for (let i = 0; i < n; i++) o[i] = q[i]!;
       q.splice(0, n);
     }
+    // The audible read head is the source position of the last sample output.
+    this.outPos = this.posQueue[n - 1] ?? this.outPos;
+    this.posQueue.splice(0, n);
   }
 
   private synthesizeHop(rate: number, read: SampleFn): void {
@@ -120,6 +139,9 @@ export class Wsola {
         this.tail[ch]![i] = read(ch, left + this.Hs + i) * this.win[this.Hs + i]!;
       }
     }
+    // Source position of each output sample (this frame's left edge + i, which
+    // carries the chosen similarity offset) — drives the audible read head.
+    for (let i = 0; i < this.Hs; i++) this.posQueue.push(left + i);
 
     // Reference for the next search = natural continuation (ch0) one synthesis
     // hop past this frame's left edge.

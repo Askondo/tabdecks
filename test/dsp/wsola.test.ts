@@ -92,4 +92,21 @@ describe('WSOLA continuity', () => {
     // Consumed ≈ rate · output samples of input.
     expect(Math.abs(w.inputPos - 1000 - rate * n)).toBeLessThan(SR * 0.02);
   });
+
+  it('outputPos (audible read head) trails the analysis frontier by the queue depth', () => {
+    const w = new Wsola(SR, 2);
+    w.reset(1000);
+    const read = sineReader(440);
+    const rate = 0.8;
+    const n = SR;
+    const o = [new Float32Array(128), new Float32Array(128)];
+    for (let i = 0; i < n; i += 128) w.process(o, Math.min(128, n - i), rate, read);
+    // The audible head lags the look-ahead frontier (this lag is the latency the
+    // phase meter must NOT ignore) but by no more than a frame + queue.
+    const lag = w.inputPos - w.outputPos;
+    expect(lag).toBeGreaterThan(0);
+    expect(lag).toBeLessThan(w.frameReach + 256);
+    // …and it still advances at the consumption rate.
+    expect(Math.abs(w.outputPos - 1000 - rate * n)).toBeLessThan(SR * 0.05);
+  });
 });

@@ -10,6 +10,32 @@ import {
 import type { DeckId } from '@/messaging/protocol';
 import type { DeckTransport } from './transport';
 
+/** One tick of loop telemetry for a slaved deck — drives the SyncScope panel. */
+export interface SyncDiag {
+  /** Recorded (grid) BPMs of master and this deck. */
+  masterBpm: number;
+  deckBpm: number;
+  /** Tempo ratio (audible master BPM / deck BPM) before phase correction. */
+  ratio: number;
+  /** Phase error master−deck in beats; NaN while coasting (no correction). */
+  errorBeats: number;
+  /** Loop-filter state this tick (low-passed error, integral accumulator). */
+  errLp: number;
+  integral: number;
+  /** Rate the PLL commanded this tick vs the rate actually playing (lags). */
+  commandedRate: number;
+  actualRate: number;
+  /** Grid anchors (abs samples) — jumps here are step disturbances. */
+  masterAnchor: number;
+  deckAnchor: number;
+  /** Deck grid confidence (0..1). */
+  confidence: number;
+  /** In a rhythmical gap (drop/breakdown) — loop coasting. */
+  inGap: boolean;
+  /** True when the loop held rate this tick instead of correcting. */
+  coasting: boolean;
+}
+
 export interface SyncStatus {
   /** Decks currently slaved to the master grid. */
   engaged: Record<DeckId, boolean>;
@@ -17,14 +43,17 @@ export interface SyncStatus {
   master: DeckId | 'link';
   /** Per-deck phase error in beats (NaN when not engaged / no grid). */
   error: Record<DeckId, number>;
+  /** Per-deck loop telemetry (null when not an engaged slave). */
+  diag: Record<DeckId, SyncDiag | null>;
 }
 
 /** Provides the master beat grid + playhead the slaves chase. */
 export interface MasterClock {
   /** Master grid in absolute samples of the master timeline, or null. */
   grid(): GridSnapshot | null;
-  /** Master playhead position (abs samples) and current rate. */
-  position(): { pos: number; rate: number } | null;
+  /** Master playhead position (abs samples) and audible rate, extrapolated to
+   *  `ctxNow` (AudioContext time) so it's aligned with the slave's position. */
+  position(ctxNow: number): { pos: number; rate: number } | null;
 }
 
 /**
@@ -40,6 +69,7 @@ export class SyncEngine {
   private engaged: Record<DeckId, boolean> = { A: false, B: false };
   private master: DeckId | 'link' = 'A';
   private error: Record<DeckId, number> = { A: NaN, B: NaN };
+  private diag: Record<DeckId, SyncDiag | null> = { A: null, B: null };
   private masterClock: MasterClock | null = null;
   /** The external (Link) clock, stored independent of the current master so
    *  Link-master works regardless of enable/connect/select order. */
@@ -51,6 +81,21 @@ export class SyncEngine {
    *  doesn't kick from the pre-snap error). */
   resetLoop(deck: DeckId): void {
     this.pll[deck] = initPllState();
+  }
+
+  /** Freeze a deck's grid (no detection anchor/BPM re-snaps) whenever it takes
+   *  part in an active sync, so detection can't shift a phase the loop depends on:
+   *   - an engaged **slave** (the PLL owns its phase); under a Link master both
+   *     engaged decks are slaves;
+   *   - the **master deck** while a slave is chasing it — otherwise the master's
+   *     own re-detection snaps its anchor and the slave chases that phase jump. */
+  private applyHolds(): void {
+    for (const deck of ['A', 'B'] as DeckId[]) {
+      const other: DeckId = deck === 'A' ? 'B' : 'A';
+      const isSlave = this.engaged[deck] && this.master !== deck;
+      const isChasedMaster = this.master === deck && this.engaged[other];
+      this.transports[deck].grid.setSyncHold(isSlave || isChasedMaster);
+    }
   }
 
   onChange: (() => void) | null = null;
@@ -71,6 +116,7 @@ export class SyncEngine {
       engaged: { ...this.engaged },
       master: this.master,
       error: { ...this.error },
+      diag: { A: this.diag.A, B: this.diag.B },
     };
   }
 
@@ -82,11 +128,16 @@ export class SyncEngine {
         const g = t.grid.state;
         return g.bpm !== null && g.anchor !== null ? { bpm: g.bpm, anchor: g.anchor } : null;
       },
-      position: () => {
+      position: (ctxNow: number) => {
         const s = t.status;
         if (!s) return null;
-        const pos = s.mode === 'live' ? s.written : s.readPos;
-        const rate = s.mode === 'live' ? 1 : s.playing ? s.rate : 0;
+        // Extrapolate to NOW so master and slave are sampled at the same instant
+        // (raw snapshots arrive ~50 ms apart, which lands as phase-error noise).
+        const pos = t.currentPos(ctxNow);
+        if (pos === null) return null;
+        // Audible rate: live is always 1×; a paused deck is 0; otherwise the
+        // smoothed actual rate (not the commanded target) so the ratio is true.
+        const rate = s.mode === 'live' ? 1 : s.playing ? s.actualRate : 0;
         return { pos, rate };
       },
     };
@@ -95,6 +146,7 @@ export class SyncEngine {
   setMaster(master: DeckId | 'link'): void {
     this.master = master;
     this.masterClock = master === 'link' ? this.externalClock : this.deckMasterClock(master);
+    this.applyHolds();
     this.onChange?.();
   }
 
@@ -111,6 +163,7 @@ export class SyncEngine {
     if (!on) {
       this.transports[deck].setRate(1);
       this.error[deck] = NaN;
+      this.diag[deck] = null;
     } else if (this.master !== 'link' && this.master === deck) {
       // A deck can't be its own master — fall back to the other deck.
       this.setMaster(deck === 'A' ? 'B' : 'A');
@@ -121,12 +174,13 @@ export class SyncEngine {
       const masterGrid = this.masterClock?.grid();
       const deckBpm = this.transports[deck].grid.state.bpm;
       if (masterGrid && deckBpm !== null) {
+        // Pre-set to the tempo-match ratio (not 1 ± maxDev — that would cap the
+        // deck below the master tempo). Bounded only by the transport range.
         const ratio = masterGrid.bpm / deckBpm;
-        const lo = 1 - this.cfg.maxDev;
-        const hi = 1 + this.cfg.maxDev;
-        this.transports[deck].setRate(Math.min(hi, Math.max(lo, ratio)));
+        this.transports[deck].setRate(Math.min(2, Math.max(0.5, ratio)));
       }
     }
+    this.applyHolds();
     this.onChange?.();
   }
 
@@ -134,20 +188,45 @@ export class SyncEngine {
     return this.engaged[deck];
   }
 
-  /** Called once per transport status tick (~20 Hz). */
-  update(): void {
+  /** Called once per transport status tick (~20 Hz). `ctxNow` is the current
+   *  AudioContext time — master and slave positions are extrapolated to it so
+   *  they're sampled at the same instant rather than from ~50 ms-skewed snapshots. */
+  update(ctxNow: number): void {
     this.masterClock =
       this.master === 'link' ? this.externalClock : this.deckMasterClock(this.master);
     const masterGrid = this.masterClock?.grid();
-    const masterState = this.masterClock?.position();
+    const masterState = this.masterClock?.position(ctxNow);
     if (!masterGrid || !masterState) return;
 
     for (const deck of ['A', 'B'] as DeckId[]) {
-      if (!this.engaged[deck] || deck === this.master) continue;
+      if (!this.engaged[deck] || deck === this.master) {
+        this.diag[deck] = null;
+        continue;
+      }
       const t = this.transports[deck];
       const g = t.grid.state;
       const s = t.status;
-      if (g.bpm === null || g.anchor === null || !s) continue;
+      if (g.bpm === null || g.anchor === null || !s) {
+        this.diag[deck] = null;
+        continue;
+      }
+
+      const pll = this.pll[deck];
+      // Ratio is meaningful even while coasting, so the scope shows a continuous
+      // baseline: audible master tempo / this deck's recorded tempo.
+      const ratio = (masterGrid.bpm * masterState.rate) / g.bpm;
+      const baseDiag = {
+        masterBpm: masterGrid.bpm,
+        deckBpm: g.bpm,
+        ratio,
+        errLp: pll.errLp,
+        integral: pll.integral,
+        commandedRate: s.rate,
+        actualRate: s.actualRate,
+        masterAnchor: masterGrid.anchor,
+        deckAnchor: g.anchor,
+        confidence: g.confidence,
+      };
 
       // Trust gate: on weak grids, coast if BPM was previously locked (gap/drop),
       // or release to 1× if the grid never had a confident lock.
@@ -159,15 +238,19 @@ export class SyncEngine {
           this.resetLoop(deck);
           this.error[deck] = NaN;
         }
+        this.diag[deck] = { ...baseDiag, errLp: pll.errLp, integral: pll.integral, errorBeats: NaN, inGap: t.inGapNow(), coasting: true };
         continue;
       }
 
       // Coast through a rhythmical gap (drop/breakdown): hold the current rate
       // and freeze the integral so the loop doesn't chase a vanished beat — the
       // grids stay aligned and it resumes cleanly on the other side.
-      if (t.inGapNow()) continue;
+      if (t.inGapNow()) {
+        this.diag[deck] = { ...baseDiag, errorBeats: NaN, inGap: true, coasting: true };
+        continue;
+      }
 
-      const deckPos = s.readPos;
+      const deckPos = t.currentPos(ctxNow) ?? s.readPos;
       const out = pllStep(
         this.pll[deck],
         {
@@ -182,35 +265,71 @@ export class SyncEngine {
       );
       t.setRate(out.rate);
       this.error[deck] = out.errorBeats;
+      this.diag[deck] = {
+        ...baseDiag,
+        ratio: out.ratio,
+        errorBeats: out.errorBeats,
+        errLp: pll.errLp,
+        integral: pll.integral,
+        commandedRate: out.rate,
+        inGap: false,
+        coasting: false,
+      };
     }
   }
 
   /**
-   * Absolute sample position to seek the deck to so its beat phase snaps to the
+   * Absolute sample position to seek the deck to so its phase snaps to the
    * master's now (hard phase-match), or null if grids aren't both available or
    * the deck is the master. The continuous PLL then holds the lock.
+   *
+   * Aligns the nearest **downbeat** (bar) when both decks have a detected
+   * `downbeatOffset` — so the "1"s line up, not just any beat — taking the
+   * shortest direction (≤ half a bar). Falls back to nearest-**beat** alignment
+   * when the downbeat is unknown (e.g. Link master, or phrase not yet detected).
+   * If the auto downbeat is wrong, the ±1-beat beat-jump corrects it by hand.
    */
-  phaseSnapTarget(deck: DeckId): number | null {
+  phaseSnapTarget(deck: DeckId, ctxNow: number): number | null {
     if (this.master !== 'link' && deck === this.master) return null;
     if (this.master !== 'link') this.masterClock = this.deckMasterClock(this.master);
     const masterGrid = this.masterClock?.grid();
-    const masterState = this.masterClock?.position();
+    const masterState = this.masterClock?.position(ctxNow);
     const t = this.transports[deck];
     const g = t.grid.state;
     const s = t.status;
     if (!masterGrid || !masterState || g.bpm === null || g.anchor === null || !s) return null;
 
-    const deckPos = s.readPos;
+    const deckPos = t.currentPos(ctxNow) ?? s.readPos;
     const deckPeriod = (60 / g.bpm) * this.sampleRate;
     const masterPeriod = (60 / masterGrid.bpm) * this.sampleRate;
-    const masterPhase = (((masterState.pos - masterGrid.anchor) / masterPeriod) % 1 + 1) % 1;
-    const deckPhase = (((deckPos - g.anchor) / deckPeriod) % 1 + 1) % 1;
-    const snapOffset = phaseSnapOffset(masterPhase, deckPhase, deckPeriod);
-    const snapTarget = deckPos + snapOffset;
-    // In live mode can't seek past the write head; go back one beat period instead.
-    if (s.mode === 'live' && snapTarget > s.written) {
-      return snapTarget - deckPeriod;
+    const mod1 = (x: number) => ((x % 1) + 1) % 1;
+
+    // Bar-align when both downbeats are known (master must be a deck).
+    const BEATS_PER_BAR = 4;
+    const masterDownbeat =
+      this.master !== 'link' ? this.transports[this.master].grid.state.downbeatOffset : null;
+    const deckDownbeat = g.downbeatOffset;
+
+    let alignLen: number;
+    let snapOffset: number;
+    if (masterDownbeat !== null && deckDownbeat !== null) {
+      // Phase within the bar (fraction 0..1), measured from each grid's downbeat.
+      const masterBeat = (masterState.pos - masterGrid.anchor) / masterPeriod;
+      const deckBeat = (deckPos - g.anchor) / deckPeriod;
+      const masterBarPhase = mod1((masterBeat - masterDownbeat) / BEATS_PER_BAR);
+      const deckBarPhase = mod1((deckBeat - deckDownbeat) / BEATS_PER_BAR);
+      alignLen = deckPeriod * BEATS_PER_BAR; // one bar
+      snapOffset = phaseSnapOffset(masterBarPhase, deckBarPhase, alignLen);
+    } else {
+      const masterPhase = mod1((masterState.pos - masterGrid.anchor) / masterPeriod);
+      const deckPhase = mod1((deckPos - g.anchor) / deckPeriod);
+      alignLen = deckPeriod; // one beat
+      snapOffset = phaseSnapOffset(masterPhase, deckPhase, alignLen);
     }
+
+    let snapTarget = deckPos + snapOffset;
+    // In live mode can't seek past the write head; step back one alignment unit.
+    while (s.mode === 'live' && snapTarget > s.written) snapTarget -= alignLen;
     return snapTarget;
   }
 }

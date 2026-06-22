@@ -29,8 +29,11 @@ export interface TransportStatus {
   gesture: TransportGesture;
   /** Seconds the playhead is behind the live edge. */
   behind: number;
-  /** User rate target (varispeed). */
+  /** User rate target (varispeed) — the commanded rate. */
   rate: number;
+  /** Smoothed rate the playhead is actually moving at (what's audible). Lags
+   *  `rate` by the ~10 ms rate-smoothing time constant. */
+  actualRate: number;
   playing: boolean;
   /** Absolute sample positions (for cues / waveform addressing). */
   readPos: number;
@@ -127,6 +130,7 @@ export class TransportDsp {
       gesture: this.gesture,
       behind: Math.max(0, (written - readPos) / this.sampleRate),
       rate: this.userRate,
+      actualRate: this.currentRate,
       playing: this.playing,
       readPos,
       written,
@@ -468,7 +472,11 @@ export class TransportDsp {
         this.startFade();
       }
       this.wsola.process(output, n, this.currentRate, (ch, pos) => this.rings[ch]!.readAt(pos));
-      this.readPos = this.wsola.inputPos;
+      // Report the AUDIBLE read head (what's leaving the WSOLA queue), not the
+      // look-ahead frontier — so phase/sync track what's actually heard. Without
+      // this, a key-locked deck reads ~10–13 ms (+ wandering search offset) ahead
+      // of its output: the phase meter shows locked while the audio drifts.
+      this.readPos = this.wsola.outputPos;
       // Discontinuity fade from lastOut (covers the entry transition).
       for (let i = 0; i < n; i++) {
         const w = this.nextFadeWeight();

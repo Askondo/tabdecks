@@ -20,3 +20,6 @@ tools/link-bridge/run-bridge.sh
 .DS_Store
 Thumbs.db
 *.log
+
+# Debug scratch (scope screenshots, captures)
+debug.png

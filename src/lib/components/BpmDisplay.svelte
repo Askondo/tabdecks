@@ -33,10 +33,11 @@
     if (Number.isFinite(v) && v >= 30 && v <= 300) bridge.setManualBpm(deck, v);
   }
 
-  // Current playing tempo = detected BPM × playback rate (sync/varispeed).
-  const effectiveBpm = $derived(grid.bpm !== null ? grid.bpm * t.rate : null);
+  // Current playing tempo = detected BPM × the rate ACTUALLY playing (the
+  // smoothed actualRate, not the commanded target), so it shows what you hear.
+  const effectiveBpm = $derived(grid.bpm !== null ? grid.bpm * t.actualRate : null);
   const syncEngaged = $derived(bridge.sync.engaged[deck]);
-  const rateShifted = $derived(effectiveBpm !== null && (syncEngaged || Math.abs(t.rate - 1) > 1e-3));
+  const rateShifted = $derived(effectiveBpm !== null && (syncEngaged || Math.abs(t.actualRate - 1) > 1e-3));
 
   const confColor = $derived(
     grid.source === 'manual' ? '#facc15' : grid.confidence > 0.5 ? '#4ade80' : grid.confidence > 0.2 ? '#f59e0b' : '#6b7088',

@@ -1,5 +1,7 @@
 import { getFxDescriptor } from '@/audio/fx/registry';
 import type { AudioEngine } from '@/audio/engine';
+import type { SyncDiag } from '@/audio/sync';
+import type { GridDiag } from '@/audio/transport';
 import type { LinkState } from '@/audio/link-client';
 import type { RoutingState } from '@/audio/routing';
 import type { XfAssign } from '@/audio/crossfader';
@@ -21,6 +23,9 @@ export interface FxSlotState {
 
 export const CUE_COUNT = 4;
 
+/** Sync diagnostics ring length: ~15 s of history at the ~20 Hz status cadence. */
+export const SYNC_DIAG_MAX = 300;
+
 export interface TransportUiState {
   braking: boolean;
   stuttering: boolean;
@@ -30,7 +35,10 @@ export interface TransportUiState {
   playing: boolean;
   /** Seconds behind the live edge. */
   behind: number;
+  /** Commanded rate (the control target / what the user or PLL asked for). */
   rate: number;
+  /** Smoothed rate actually playing (what's audible) — lags `rate`. */
+  actualRate: number;
   readPos: number;
   written: number;
   oldest: number;
@@ -56,6 +64,7 @@ function initialTransport(): TransportUiState {
     playing: true,
     behind: 0,
     rate: 1,
+    actualRate: 1,
     readPos: 0,
     written: 0,
     oldest: 0,
@@ -119,12 +128,27 @@ export class EngineBridge {
     engine.on('gridChanged', ({ deck, grid }) => {
       this.grids[deck] = grid;
     });
+    engine.on('gridEstimate', ({ deck, diag }) => {
+      this.gridDiag[deck] = diag;
+    });
     engine.on('syncChanged', ({ status }) => {
       this.sync = {
         engaged: { ...status.engaged },
         master: status.master,
         error: { ...status.error },
       };
+      // Roll the per-deck diagnostics buffer for the SyncScope. Clear a deck's
+      // history when it disengages so the next engage captures a clean trace.
+      for (const deck of ['A', 'B'] as DeckId[]) {
+        const d = status.diag[deck];
+        if (!status.engaged[deck]) {
+          if (this.syncDiag[deck].length) this.syncDiag[deck] = [];
+        } else if (d) {
+          const buf = this.syncDiag[deck];
+          buf.push(d);
+          if (buf.length > SYNC_DIAG_MAX) buf.splice(0, buf.length - SYNC_DIAG_MAX);
+        }
+      }
     });
     engine.on('linkChanged', ({ state }) => {
       this.link = { ...state };
@@ -147,6 +171,8 @@ export class EngineBridge {
       // Reflect the actual playback rate (incl. PLL/sync corrections) so the
       // Pitch dial moves with tempo adaptation, not just manual input.
       t.rate = status.rate;
+      // Audible smoothed rate — drives the "→ playback BPM" readout.
+      t.actualRate = status.actualRate;
       t.pending = status.pending;
       t.loopStart = status.loopStart;
       t.loopEnd = status.loopEnd;
@@ -261,6 +287,27 @@ export class EngineBridge {
     master: 'A',
     error: { A: NaN, B: NaN },
   });
+
+  /** Rolling per-deck loop telemetry for the SyncScope panel (oldest → newest). */
+  syncDiag = $state<Record<DeckId, SyncDiag[]>>({ A: [], B: [] });
+
+  /** Latest raw tempo-detection sample per deck (for the SyncScope detection readout). */
+  gridDiag = $state<Record<DeckId, GridDiag | null>>({ A: null, B: null });
+
+  /** Serialize the current diagnostics buffers for sharing a capture. */
+  dumpSyncTrace(): string {
+    return JSON.stringify(
+      {
+        master: this.sync.master,
+        hz: 20,
+        detect: { A: this.gridDiag.A, B: this.gridDiag.B },
+        A: this.syncDiag.A,
+        B: this.syncDiag.B,
+      },
+      (_k, v) => (typeof v === 'number' && !Number.isFinite(v) ? null : v),
+      2,
+    );
+  }
 
   setSync(deck: DeckId, on: boolean): void {
     this.sync.engaged[deck] = on;

@@ -32,6 +32,10 @@ export class BeatGrid {
   private source: 'auto' | 'manual' = 'auto';
   private taps: number[] = [];
   private bpmLocked = false;
+  /** While a deck is PLL-slaved the loop is the sole phase authority — detection
+   *  must not snap the anchor (or change BPM) under it, or the discrete anchor
+   *  correction acts as a relay nonlinearity and the loop limit-cycles. */
+  private syncHold = false;
 
   private phraseBars: number | null = null;
   private downbeatOffset: number | null = null;
@@ -54,8 +58,19 @@ export class BeatGrid {
 
   get bpmIsLocked(): boolean { return this.bpmLocked; }
 
-  /** Store detected phrase length + downbeat (from src/dsp/phrase.ts). */
+  /** Freeze the grid as a fixed phase reference while the deck is PLL-slaved.
+   *  When held, auto-detection still tracks confidence but never moves the
+   *  anchor or BPM — the PLL owns phase. */
+  setSyncHold(on: boolean): void {
+    this.syncHold = on;
+  }
+
+  /** Store detected phrase length + downbeat (from src/dsp/phrase.ts). Frozen
+   *  while sync-held: the bar reference (which the meter and bar-align use) must
+   *  not jump under the loop — downbeat detection on 4/4 is shaky and re-detection
+   *  would shift the "1" by a beat. */
   setPhrase(downbeatOffset: number, phraseBars: number): void {
+    if (this.syncHold) return;
     if (this.downbeatOffset === downbeatOffset && this.phraseBars === phraseBars) return;
     this.downbeatOffset = downbeatOffset;
     this.phraseBars = phraseBars;
@@ -84,6 +99,14 @@ export class BeatGrid {
     if (this.source === 'manual') return;
     if (est.confidence < 0.2) {
       this.confidence = Math.max(0, this.confidence - 0.1); // decay, keep grid
+      this.onChange?.();
+      return;
+    }
+
+    // PLL-slaved: the loop owns phase. Track confidence but never move the
+    // anchor/BPM (a discrete anchor snap here would make the loop limit-cycle).
+    if (this.syncHold && this.bpm !== null) {
+      this.confidence = est.confidence;
       this.onChange?.();
       return;
     }

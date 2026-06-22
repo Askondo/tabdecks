@@ -26,10 +26,14 @@ export interface PllConfig {
 // A damped PI loop filter: proportional pulls phase in, integral removes the
 // steady-state offset from grid-BPM mismatch, the error low-pass rejects jitter.
 // No deadband / slew — those caused the limit-cycle "ramping up and down".
+// Gains are intentionally gentle: a higher kP / lighter errLp lets the loop
+// chase phase-measurement noise (inter-deck status jitter), which shows up as an
+// audible ±5 ms steady-state hunt on the kick. Lower kP + heavier error smoothing
+// trade a little pull-in speed for a flat, locked feel.
 export const DEFAULT_PLL: PllConfig = {
-  kP: 0.6,
+  kP: 0.35,
   kI: 0.02,
-  errLp: 0.45,
+  errLp: 0.28,
   integralClamp: 0.08,
   maxDev: 0.25,
 };
@@ -89,12 +93,21 @@ export interface SyncOutput {
   ratioInRange: boolean;
 }
 
+/** Absolute varispeed bounds — mirrors the transport's userRate clamp. */
+const MIN_RATE = 0.5;
+const MAX_RATE = 2;
+
 /**
  * One PLL step (stateful, damped PI). The audible deck BPM is grid BPM × rate,
  * so matching tempo means rate ≈ (masterBpm · masterRate) / deckBpm = ratio;
  * the proportional term pulls phase in, the integral removes the steady-state
  * offset from any grid-BPM mismatch, and the error low-pass rejects jitter.
- * `state` is mutated in place. Result rate clamped to 1 ± maxDev.
+ * `state` is mutated in place. The rate is `ratio · bend`, where `bend` (the
+ * phase correction) is clamped to 1 ± maxDev — so maxDev limits how far the loop
+ * BENDS pitch around the matched tempo, NOT the absolute rate. (Clamping the
+ * absolute rate to 1 ± maxDev would make beat-matching impossible whenever two
+ * tracks differ by more than maxDev — the rate pins at the bound and phase slips
+ * forever.) The only absolute bound is the transport's [0.5, 2] varispeed range.
  */
 export function pllStep(
   state: PllState,
@@ -114,13 +127,16 @@ export function pllStep(
     Math.max(-cfg.integralClamp, state.integral + cfg.kI * state.errLp),
   );
   const dev = cfg.kP * state.errLp + state.integral;
-  const lo = 1 - cfg.maxDev;
-  const hi = 1 + cfg.maxDev;
-  const rate = Math.min(hi, Math.max(lo, ratio * (1 + dev)));
+  // Limit the phase-correction BEND around the tempo-matched ratio — the ratio
+  // itself (tempo feedforward) is always applied so the decks actually match.
+  const bend = Math.min(1 + cfg.maxDev, Math.max(1 - cfg.maxDev, 1 + dev));
+  const rate = Math.min(MAX_RATE, Math.max(MIN_RATE, ratio * bend));
   return {
     rate,
     errorBeats,
     ratio,
-    ratioInRange: ratio >= lo && ratio <= hi,
+    // The tempo match is achievable on the transport (used for a UI warning when
+    // the BPMs are too far apart to sync within the varispeed range).
+    ratioInRange: ratio >= MIN_RATE && ratio <= MAX_RATE,
   };
 }

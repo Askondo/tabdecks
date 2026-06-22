@@ -11,6 +11,12 @@ export interface TempoEstimate {
   anchorFrame: number;
   /** 0..1 — gate grid updates on this. */
   confidence: number;
+  /** Runner-up tempo (the best non-adjacent score) — diagnostics only. A value
+   *  near 2×/0.5× bpm flags octave ambiguity; an altScore near the winner's flags
+   *  a close call. 0/absent when there's no distinct alternate. Optional so
+   *  hand-built estimates (tests) stay valid. */
+  altBpm?: number;
+  altScore?: number;
 }
 
 export const BPM_MIN = 70;
@@ -116,6 +122,7 @@ export class TempoInducer {
     }
 
     // Harmonic-weighted period pick.
+    const scores = new Float64Array(maxLag + 1);
     let bestLag = minLag;
     let bestScore = -Infinity;
     let scoreSum = 0;
@@ -128,11 +135,22 @@ export class TempoInducer {
         // Penalize half-tempo confusion: if the half lag is also strong, this
         // lag is probably the 2× harmonic of the true tempo.
         -0.25 * (half >= minLag ? acf[half]! : 0);
+      scores[lag] = score;
       scoreSum += score;
       scoreCount++;
       if (score > bestScore) {
         bestScore = score;
         bestLag = lag;
+      }
+    }
+    // Runner-up: best score at a lag well away from the winner (diagnostics).
+    let altLag = 0;
+    let altScore = -Infinity;
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      if (Math.abs(lag - bestLag) <= 2) continue;
+      if (scores[lag]! > altScore) {
+        altScore = scores[lag]!;
+        altLag = lag;
       }
     }
 
@@ -146,6 +164,7 @@ export class TempoInducer {
 
     // Phase: comb alignment over the most recent ~8 periods.
     const combPeriods = Math.min(8, Math.floor(n / bestLag) - 1);
+    const combSums = new Float64Array(bestLag);
     let bestOffset = 0;
     let bestComb = -Infinity;
     for (let offset = 0; offset < bestLag; offset++) {
@@ -154,11 +173,21 @@ export class TempoInducer {
         const idx = n - 1 - offset - Math.round(k * period);
         if (idx >= 0) sum += this.window[idx]!;
       }
+      combSums[offset] = sum;
       if (sum > bestComb) {
         bestComb = sum;
         bestOffset = offset;
       }
     }
+    // Sub-frame phase: parabolic interpolation around the comb peak. Offsets are
+    // cyclic mod bestLag, so wrap the neighbours — without this the anchor is
+    // quantized to ±1 frame (~10.7 ms at 48 k), which the PLL chases as jitter.
+    const cPrev = combSums[(bestOffset - 1 + bestLag) % bestLag]!;
+    const cNext = combSums[(bestOffset + 1) % bestLag]!;
+    const cDenom = cPrev - 2 * bestComb + cNext;
+    const combShift =
+      cDenom !== 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (cPrev - cNext)) / cDenom)) : 0;
+    const offset = bestOffset + combShift;
 
     const meanScore = scoreSum / Math.max(1, scoreCount);
     const spread = Math.max(0, bestScore - meanScore);
@@ -173,8 +202,10 @@ export class TempoInducer {
     if (confidence >= 0.2) this.lastBpm = bpm; // remember a trusted tempo for fast re-lock
     return {
       bpm,
-      anchorFrame: this.lastFrame - bestOffset,
+      anchorFrame: this.lastFrame - offset,
       confidence,
+      altBpm: altLag > 0 ? (60 * this.frameRate) / altLag : 0,
+      altScore: altScore > -Infinity ? altScore : 0,
     };
   }
 }

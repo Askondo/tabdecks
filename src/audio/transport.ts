@@ -2,7 +2,7 @@
 import { BeatGrid } from './beatgrid';
 import { ONSET_HOP } from '@/dsp/onset-detect';
 import { detectPhrase } from '@/dsp/phrase';
-import { TempoInducer } from '@/dsp/tempo-induction';
+import { TempoInducer, type TempoEstimate } from '@/dsp/tempo-induction';
 import type { ScheduleDomain, ScheduledAction, TransportStatus } from '@/dsp/transport-dsp';
 
 export const TRANSPORT_WORKLET_URL = '/transport-worklet.js';
@@ -110,6 +110,25 @@ export class BandStore {
 /** Run tempo estimation roughly once per second (every Nth status message). */
 const ESTIMATE_EVERY_N_STATUS = 20;
 
+/** One raw tempo-detection sample, for the SyncScope detection trace. Surfaces
+ *  the inducer's estimate *before* the grid's lock/freeze policy applies, so we
+ *  can see when detection disagrees with the frozen grid or wavers (octave). */
+export interface GridDiag {
+  /** Inducer's just-computed tempo (pre-lock). */
+  rawBpm: number;
+  /** The grid BPM currently in force (frozen after first lock), or null. */
+  gridBpm: number | null;
+  confidence: number;
+  /** Runner-up tempo + its score (octave/close-call visibility). */
+  altBpm: number;
+  altScore: number;
+  /** Onset-frame index of the detected beat. */
+  anchorFrame: number;
+  /** Detected beat-of-bar carrying the downbeat (0..3), or null — the bar-align
+   *  reference; if the two decks disagree, bars won't line up automatically. */
+  downbeatOffset: number | null;
+}
+
 export class DeckTransport {
   readonly node: AudioWorkletNode;
   readonly peaks: PeakStore;
@@ -121,6 +140,8 @@ export class DeckTransport {
   onStatus: ((status: TransportStatus) => void) | null = null;
   /** Worklet latched to passthrough after an internal error. */
   onError: ((message: string) => void) | null = null;
+  /** Fires whenever the tempo inducer produces an estimate (raw, pre-grid). */
+  onEstimate: ((diag: GridDiag) => void) | null = null;
 
   private readonly inducer: TempoInducer;
   private statusCount = 0;
@@ -164,7 +185,10 @@ export class DeckTransport {
         this.statusCtxTime = data.ctxTime;
         if (++this.statusCount % ESTIMATE_EVERY_N_STATUS === 0) {
           const est = this.inducer.estimate();
-          if (est) this.grid.updateFromDetection(est, data.status.written);
+          if (est) {
+            this.grid.updateFromDetection(est, data.status.written);
+            this.emitEstimate(est);
+          }
         }
         // Phrase/downbeat ~ every 2 s (cheap; reads the per-beat band energy).
         if (this.statusCount % (ESTIMATE_EVERY_N_STATUS * 2) === 0) {
@@ -181,9 +205,12 @@ export class DeckTransport {
           if (this.inducer.consumeGapEnded()) this.reacquire = true;
           if (this.reacquire) {
             const est = this.inducer.estimate();
-            if (est && est.confidence >= 0.25) {
-              this.grid.updateFromDetection(est, this.status?.written ?? data.firstBucket * PEAK_BUCKET);
-              this.reacquire = false;
+            if (est) {
+              this.emitEstimate(est);
+              if (est.confidence >= 0.25) {
+                this.grid.updateFromDetection(est, this.status?.written ?? data.firstBucket * PEAK_BUCKET);
+                this.reacquire = false;
+              }
             }
           }
         }
@@ -238,6 +265,20 @@ export class DeckTransport {
     const aheadE = ahead.low + ahead.mid + ahead.high;
     const recentE = recent.low + recent.mid + recent.high;
     return recentE > 1e-3 && aheadE < 0.2 * recentE; // ahead is near-silent vs recent
+  }
+
+  /** Forward a raw tempo estimate to the diagnostics consumer (SyncScope). */
+  private emitEstimate(est: TempoEstimate): void {
+    if (!this.onEstimate) return;
+    this.onEstimate({
+      rawBpm: est.bpm,
+      gridBpm: this.grid.state.bpm,
+      confidence: est.confidence,
+      altBpm: est.altBpm ?? 0,
+      altScore: est.altScore ?? 0,
+      anchorFrame: est.anchorFrame,
+      downbeatOffset: this.grid.state.downbeatOffset,
+    });
   }
 
   /** Sample low-band energy per beat over the recent track and detect the
