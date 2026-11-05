@@ -36,8 +36,6 @@ run `/feature` first; no tag = Low tier, just do it.
 
 ## test-gap
 
-- Harness truth offset (≈ −40 ms Traktor vs our decode) unverified: owner checks 2–3 Traktor markers by eye against the
-  kick attack, then it becomes the `--decoder-offset` default · Low · [notes](../api/webaudio_notes.md)
 - Output-latency measurement with `tools/testpage/tone.html` for tap tempo and Link phase (tone click is 60 BPM, below
   `BPM_MIN`, so it never locks a grid) · Low · [notes](../api/webaudio_notes.md)
 - Repeatable end-to-end latency measurement (the 240 fps film test, automated: median/p95/worst, dropouts; Win + macOS) ·

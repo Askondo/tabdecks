@@ -78,10 +78,12 @@ verify EQ kill depth, echo impulse spacing, and transport behavior deterministic
   shifts audio and grid together. It does **not** cover anything that crosses into wall-clock or output time
   (tap tempo records taps at the write edge while the user hears `readPos` plus output latency; Link phase):
   those need the `tools/testpage/tone.html` output-latency measurement (BACKLOG test-gap).
-- **Truth offset (unverified):** what remains of the harness `bias` (summary `bias`, run with the default
-  `--decoder-offset 0`) is a near-constant offset between Traktor's beat positions and our decode: about the same
-  at 0:00 and 30 %, no visible dependence on the files' encoder-delay field. An attempt to confirm it from the
-  signal (kick attack vs Traktor marker) was too noisy to decide. Until the owner checks a few markers by eye in
-  Traktor, it is not baked in: `--decoder-offset <bias>` gives detection-only `phase`/`hit20` for a run, and
-  reports with different offsets are never diffed against each other.
+- **Truth offset:** what remains of the harness `bias` is a constant offset between Traktor's timeline and our
+  decode: about the same at 0:00 and 30 %, no visible dependence on the files' encoder-delay field, and unchanged
+  after the owner re-checked every marker by eye on the kick attack in Traktor (2026-11-05: 28 of 31 moved by only
+  1–3 ms). Its cause inside Traktor is not known. It is the `--decoder-offset` default (`TRUTH_OFFSET_MS` in
+  `tools/detect-eval/run.ts`), so `phase`/`hit20` measure detection error only; reports with different offsets are
+  never diffed against each other. Re-calibrate (run with `--decoder-offset 0`, take the summary `bias`) when the
+  test set or the Traktor version changes. A detector offset on real kicks would hide inside it: the synthetic
+  `beat anchor timing` test is the guard for the detector side.
 

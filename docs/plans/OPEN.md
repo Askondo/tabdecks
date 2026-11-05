@@ -15,7 +15,6 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Waiting on you
 
-- Check 2–3 Traktor markers by eye against the kick attack (truth offset ≈ −40 ms, [BACKLOG](BACKLOG.md) test-gap)
 - Mark ~100 test tracks in Traktor (marker on the 1) for the frozen 70 / 30 split; Plan B is judged on it
 - Email Ableton (`link-devs@ableton.com`) about Link Audio licence terms ([06](../Business/06_open_questions.md) Legal)
 

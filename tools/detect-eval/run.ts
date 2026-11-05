@@ -1,5 +1,5 @@
 // Offline detection evaluator:
-//   npm run detect:eval [-- --offsets 0,0.3 --sr 48000 --seconds 90 --decoder-offset 0 --files <substr>]
+//   npm run detect:eval [-- --offsets 0,0.3 --sr 48000 --seconds 90 --decoder-offset -40 --files <substr>]
 // Decodes each track in test-data/truth.json, simulates a capture start at each offset (fraction of the
 // track; mid-track starts are nudged out of quiet passages), runs the mixer's detection pipeline, prints
 // one row per track and offset, writes a JSON report to test-data/reports/ and shows the change against
@@ -21,8 +21,12 @@ const ROOT = resolve(import.meta.dirname, '../..');
 const TEST_DATA = join(ROOT, 'test-data');
 const REPORTS = join(TEST_DATA, 'reports');
 const TOL_MS = 70;
+/** Traktor's timeline vs our decode, ms: the harness bias with the owner's markers re-checked by eye on the kick
+ *  (2026-11-05), after the detector-latency fix; our decode is sample-accurate. Makes phase/hit20 measure detection
+ *  error only. Re-calibrate (`--decoder-offset 0`, take the summary bias) if the test set or Traktor changes. */
+const TRUTH_OFFSET_MS = -40;
 const KNOWN_GAPS =
-  'not simulated: codec loss, tab volume, main-thread jank bunching status ticks; decoder offset per --decoder-offset';
+  'not simulated: codec loss, tab volume, main-thread jank bunching status ticks; Traktor timeline offset per --decoder-offset';
 
 function arg(name: string, fallback: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -111,7 +115,7 @@ async function main(): Promise<void> {
   const offsets = arg('offsets', '0,0.3').split(',').map(Number).filter((v) => Number.isFinite(v));
   const sr = Number(arg('sr', '48000'));
   const seconds = Number(arg('seconds', '90'));
-  const decoderOffsetMs = Number(arg('decoder-offset', '0'));
+  const decoderOffsetMs = Number(arg('decoder-offset', String(TRUTH_OFFSET_MS)));
   const only = arg('files', '').toLowerCase();
   const settings: Report['settings'] = { sampleRate: sr, seconds, offsets, tolMs: TOL_MS, decoderOffsetMs };
   const tracks = (JSON.parse(readFileSync(truthPath, 'utf8')) as { tracks: TruthTrack[] }).tracks;
