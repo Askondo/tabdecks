@@ -7,15 +7,16 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Active
 
-- none
+- [Better detection A: exact tempo, stable grid](2026-11-05-exact-tempo-stable-grid.md) · High · ready for `/verify-plan`
 
 ## Next up
 
-- Better detection, no ML ([BACKLOG](BACKLOG.md) feature): the harness baseline (commit d144aaa) shows the "1" is
-  almost never right and the grid jumps constantly, so this is the biggest lever. Start with `/feature`
+- Beat timing bias fix-track ([BACKLOG](BACKLOG.md) bug): every hit20/phase number is unreliable until it is
+  calibrated, and Plan A's slices measure against it. `/slice fix <the bias line>`
 
 ## Waiting on you
 
+- Mark ~100 test tracks in Traktor (marker on the 1) for the frozen 70 / 30 split; Plan B is judged on it
 - Email Ableton (`link-devs@ableton.com`) about Link Audio licence terms ([06](../Business/06_open_questions.md) Legal)
 
 ## Eight-week review

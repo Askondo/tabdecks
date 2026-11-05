@@ -12,8 +12,8 @@ run `/feature` first; no tag = Low tier, just do it.
   needs plan · [notes](done/2026-06-13-sync-waveforms-drops.md)
 - WAV export of the recorded song (history ring holds 600 s) · Moderate · needs plan · [notes](done/2026-06-13-sync-waveforms-drops.md)
 - Audio file drag-and-drop with offline BPM pre-analysis · Moderate · needs plan · [notes](done/2026-06-13-ui-mirror-sync-accuracy.md)
-- Better detection, no ML: exact BPM by repetition, track-start cue, structure votes for the 1, confidence; held-out split,
-  offline Beat This! reference (ADR-009) · High · needs plan · [direction](../ideas/detection-first.md) · [review](../research/2026-11-05-architecture-review.md) §C
+- Better detection B: committed "1" (precision/coverage targets), muted vs full "1", beat-only SYNC/quantize before
+  commit, commit applies at next bar · High · needs plan · after A + reference · [A L1](2026-11-05-exact-tempo-stable-grid.md)
 - Prepare-then-play flow: analysis lead-in, Cue to bar 1, lag indicator, tap-1 fallback · High · needs plan · after
   better detection · [parked plan](2026-11-05-guided-downbeat.md) · [direction](../ideas/detection-first.md)
 - Page control (seek/play the source tab, e.g. YouTube) · Critical · parked: only if harness/QA shows clear gain; needs
@@ -23,8 +23,10 @@ run `/feature` first; no tag = Low tier, just do it.
 
 ## bug
 
+- Beat timing bias ≈ −37 ms in `detect:eval` (hit20 9 %): verify the mp3 decoder offset, measure live capture with
+  `tools/testpage/tone.html`, record in `docs/api/webaudio_notes.md` · Low · runs first · [A L1](2026-11-05-exact-tempo-stable-grid.md)
 - UI shows an arbitrary "1" (`downbeatOffset ?? 0`) while none is detected (~16 bars after load); say "1?" instead · Low ·
-  fold into better detection · [harness](done/2026-11-05-detection-harness.md)
+  fold into better detection B · [harness](done/2026-11-05-detection-harness.md)
 - Closed/re-assigned tab: deck shows "Disconnected" only in the subtitle; re-capture fails with "Cannot capture a tab
   with an active stream" · Low · [QA](../testing.md) §3
 - Quantize ON: STUTTER flickers before the downbeat, armed colour shows only briefly on the playhead · Low · [QA](../testing.md) §3b
@@ -36,6 +38,8 @@ run `/feature` first; no tag = Low tier, just do it.
 
 - Repeatable end-to-end latency measurement (the 240 fps film test, automated: median/p95/worst, dropouts; Win + macOS) ·
   Moderate · [review](../research/2026-11-05-architecture-review.md) §B6
+- Beat This! offline reference column in `detect:eval` (local Python, MIT weights, never shipped; sets Plan B targets) ·
+  Moderate · needs plan · after better detection A · ADR-009
 - Real-browser integration tests for capture/lifecycle; feasibility doubtful (capture needs a user gesture) · Low ·
   [review](../research/2026-11-05-architecture-review.md) §E D6
 - `test/dsp/tempo.test.ts` "low confidence on aperiodic input" is flaky: unseeded `Math.random` noise sometimes scores
