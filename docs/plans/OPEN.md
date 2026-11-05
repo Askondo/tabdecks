@@ -7,12 +7,11 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Active
 
-- [Better detection A: exact tempo, stable grid](2026-11-05-exact-tempo-stable-grid.md) · High · ready for `/verify-plan`
+- [Better detection A: exact tempo, stable grid](2026-11-05-exact-tempo-stable-grid.md) · High · verified, slice 1 next
 
 ## Next up
 
-- `/verify-plan docs/plans/2026-11-05-exact-tempo-stable-grid.md`: plan A is approved through L4; the bias fix-track
-  that had to run first is done.
+- `/clear`, then `/slice docs/plans/2026-11-05-exact-tempo-stable-grid.md 1` (exact BPM on the deck): plan A is verified.
 
 ## Waiting on you
 

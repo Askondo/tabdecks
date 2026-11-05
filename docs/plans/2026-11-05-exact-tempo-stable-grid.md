@@ -3,7 +3,7 @@
 - **Tier:** High (why: changes the tempo and beat-phase estimates the grid hands to SYNC, the PLL, quantize
   and loops; sync-adjacent per CLAUDE.md. Expected to stay inside `src/dsp/` + `detection-driver.ts` +
   `beatgrid.ts`; L2 confirms no topology, worklet, message or settings change.)
-- **Status:** ready for verification (L4 approved 2026-11-05)
+- **Status:** verified
 - **Serves:** vision Target Users 1 (live DJs with web sources); USP "Ableton Link tempo sync" and
   "Tempo warp" (both need an exact BPM; loops need it to not drift)
 - **OPEN.md entry:** yes
@@ -50,7 +50,7 @@ holds 1 min against the other with no audible flam; grid lines don't twitch. Plu
 
 **Guardrails:**
 - No audio-thread work added. Detection runs on the mixer main thread, which also schedules control
-  ramps: no long task > 50 ms with two decks detecting (Long Tasks API / Performance panel).
+  ramps: no long task > 50 ms with two decks detecting (DevTools Performance panel; the Long Tasks API on extension pages is unverified in `docs/api/`).
 - No change to end-to-end latency or the live path; detection reads the history ring only.
 - A re-lock is a single bounded step the PLL handles today; closed-loop test that a steady track produces
   no phase steps.
@@ -93,7 +93,7 @@ not be right); prepare-then-play; page control; any learned model.
 2. The anchor then re-snaps to each ~1 Hz estimate whenever phase error > 30 ms: a relay with no filter.
    Rounding error × time builds drift until the snap fires, so the grid is a sawtooth of jumps.
 3. `nudge` in auto mode is overwritten by the next estimate > 30 ms off (user correction not separate).
-4. `sync.ts` deliberately rounds both BPMs in the ratio (GUARDRAILS 2026-06-13 row 4), which matched the
+4. `sync.ts` deliberately rounds both BPMs in the ratio (GUARDRAILS 2026-06-13 "sync: ratio used raw deckBpm"), which matched the
    integer grid; with exact BPM that rounding becomes the error.
 
 **Approach:** replace "round, freeze, snap" with a **grid tracker**: a pure-DSP constant-tempo model
@@ -149,10 +149,10 @@ the grid that sync/PLL consume, so the tier stays High.
 **Audio-thread budget:** zero added (worklet unchanged). Main thread per deck: the tracker update is O(1)
 per estimate; the long-lag refinement is a few cross-correlations at lags near N·period over ~60 s of
 envelope (~5.6 k frames), run at the estimate cadence. Expected well under 1 ms per estimate; measured
-by `detect:eval` (ms per minute of audio) and by the Long Tasks QA row.
+by `detect:eval` (ms per minute of audio) and by the Performance-panel QA row.
 
 **Invariants carried in:**
-- Sync-hold still freezes the detector layer while a deck is synced (GUARDRAILS row 1/2: no grid motion
+- Sync-hold still freezes the detector layer while a deck is synced (GUARDRAILS 2026-06-13 sync / PLL rows: no grid motion
   under a running loop).
 - Control loops get a real loop filter and a closed-loop test, never a slew clamp or deadband
   (GUARDRAILS 2026-06-13): the tracker is an estimator with a statistical change test, and gets a
@@ -175,11 +175,20 @@ slices expected. Under both thresholds: no further split.
 
 **Decisions (2026-11-05, owner: "as suggested"):**
 - [x] Exact BPMs in the tempo ratio. (Correction from the L3 read: `sync.ts` already uses exact BPMs; the
-  only rounding is `engine.phaseSnap`'s rate pre-set.) GUARDRAILS 2026-06-13 row 4 gets a superseded note.
+  only rounding is `engine.phaseSnap`'s rate pre-set.) GUARDRAILS 2026-06-13 "sync: ratio used raw deckBpm" gets a superseded note.
 - [x] Typed BPM and ± stay integer; tap becomes fractional.
 - [x] Nudge is a separate user offset the detector never overwrites; cleared by `clearManual` **and on a
   detector re-lock** (an old nudge on new material is wrong).
 - [x] Auto re-lock only when not sync-held; while held, SyncScope shows "tempo changed?" only.
+- [x] (verify round 1, HIGH 1) While searching, the grid publishes the rough BPM and anchor (as today) so the
+  display and quantize work. While sync-held, the detector layer never moves, searching or locked: the tracker
+  keeps refining, SyncScope shows "tempo refined, re-SYNC to apply", and the refined grid applies after the
+  hold is released (the DJ re-presses SYNC; nothing switches automatically under a running PLL).
+- [x] (verify round 1, HIGH 2) The sync trust gate keeps today's meaning: a separate `everLocked` ("had a
+  confident estimate") replaces `bpmLocked` there; `tempoLock` is for display and the tracker only.
+- [x] (verify round 1, MEDIUM 5) `state.anchor` and all grid math are the effective anchor (detector + user
+  offset); `userOffsetSamples` is informational; `detect:eval` and the SyncScope jump count measure the effective
+  anchor, so clearing a nudge on re-lock is part of that one re-lock step.
 
 ---
 
@@ -194,9 +203,10 @@ slices expected. Under both thresholds: no further split.
 | `src/audio/detection-driver.ts` | Owns envelope history + `GridTracker`; feeds each estimate through the tracker into the grid; cadence unchanged. | modify |
 | `src/audio/beatgrid.ts` | Detector layer from tracker output (no rounding), separate user offset, `tempoLock` state; `updateFromDetection` replaced. | modify |
 | `src/audio/engine.ts` | `phaseSnap` rate pre-set uses exact BPMs. | modify |
-| `src/audio/sync.ts` | Exposes "tempo changed while held" in `SyncDiag` (no control-path change). | modify |
+| `src/audio/sync.ts` | Exposes "tempo changed / refined while held" in `SyncDiag`; trust gate reads `everLocked` (same meaning as today's `bpmLocked`). | modify |
 | `src/lib/components/BpmDisplay.svelte` | Dim whole BPM while searching, two decimals once locked; edit field stays integer. | modify |
-| `src/lib/components/SyncScope.svelte` | Shows the "tempo changed?" flag. | modify |
+| `src/lib/components/SyncScope.svelte` | Shows the "tempo changed?" / "tempo refined, re-SYNC to apply" hint. | modify |
+| `src/lib/stores/engine-bridge.svelte.ts` | Initial `BeatGridState` gains `tempoLock`, `everLocked`, `userOffsetSamples`; drops `bpmLocked`. | modify |
 | `tools/detect-eval/simulate.ts`, `score.ts`, `run.ts` | Time to tempo lock, loop drift p90/worst, detection ms per minute of audio. | modify |
 | `test/dsp/grid-tracker.test.ts` | Tracker accuracy, stability, re-lock behaviour. | add |
 | `test/unit/beatgrid.test.ts`, `detection-driver.test.ts`, `sync-engine.test.ts`, `detect-score.test.ts` | Re-pinned contracts + closed-loop test. | modify |
@@ -248,8 +258,13 @@ export function refinePeriod(
 // src/audio/beatgrid.ts (changes only)
 export interface BeatGridState {
   /* …existing fields…; bpm is exact (auto and tap), integer only when typed/± */
-  tempoLock: TempoLock;          // bpmLocked kept as `tempoLock === 'locked'` for existing readers
-  /** User nudge on top of the detector anchor, samples; 0 in manual mode (nudge moves the manual anchor). */
+  tempoLock: TempoLock;          // display + tracker only
+  /** Had a confident estimate (today's `bpmLocked` meaning); the sync trust gate reads this. Replaces `bpmLocked`;
+   *  cleared only where `bpmLocked` is cleared today (`clearManual`; `unlockBpmDetection` if it survives), never on a
+   *  tracker re-lock. */
+  everLocked: boolean;
+  /** `anchor` is the effective anchor (detector + this offset); all grid math uses it. */
+  /** User nudge on top of the detector anchor, samples, informational; 0 in manual mode (nudge moves the manual anchor). */
   userOffsetSamples: number;
 }
 export class BeatGrid {
@@ -263,12 +278,15 @@ export class BeatGrid {
   so `detect:eval` counts no jump: pinned by `grid-tracker: steady jittered click → no jump`.
 - A re-lock needs the change test to confirm sustained disagreement, never one outlier (octave flip,
   fill, breakdown): pinned by `grid-tracker: single outliers never re-lock`.
-- Sync-held: the detector layer never moves; only confidence and `changeSuspected` update: pinned by
+- Sync-held: the detector layer never moves, whether searching or locked; only confidence, `changeSuspected` and
+  the refined-tempo hint update; the refined grid applies after release: pinned by
   `beatgrid: sync-hold freezes the detector layer` and the closed-loop test.
 - `userOffsetSamples` survives every tracker update and is cleared exactly on `relocked` and
   `clearManual`: pinned by `beatgrid: user offset survives updates, cleared on re-lock`.
 - Auto BPM is never rounded; typed/± is integer; tap is exact: pinned by `beatgrid` tests.
 - `src/dsp/grid-tracker.ts` imports nothing from `src/audio` or Web Audio (boundaries lint).
+
+- The frame → sample conversion (incl. `ONSET_LATENCY_S`, fc79341) stays in `BeatGrid`; the tracker works only in frames.
 
 > Branch-level logic (lock thresholds, change-test statistic, refinement lags, how a gap pauses the
 > observation stream, whether `src/dsp/ring-buffer.ts` backs the envelope view) is decided in slices 1–2
@@ -289,8 +307,14 @@ a deck that never locks keeps the dim whole BPM.
 | `grid-tracker: aperiodic noise stays searching` | dsp | no lock on noise (steady-noise positive control, GUARDRAILS onset row) |
 | `refinePeriod: long lag beats one window` | dsp | refined period error < the inducer's single-window error |
 | `beatgrid: …` (invariants above) + typed/± integer, tap exact | unit | the layer contract |
-| `detection-driver: parity` (re-pinned) | unit | mixer and harness still run identical code |
+| `detection-driver: DeckTransport and simulate.ts produce identical grid states for the same PCM` (replaces the `LegacyHandler` parity test) | unit | mixer and harness still run identical code |
+| `beatgrid: updateFromTracker maps anchorFrame to anchorFrame·ONSET_HOP + ONSET_HOP/2 − ONSET_LATENCY_S·sr` | unit | the fc79341 latency correction survives, applied once |
 | `sync-engine: closed loop with real grid + tracker` | unit, closed-loop | jittered estimates on both decks while synced → no phase step from the grid; PLL error stays in band |
+| `sync-engine: SYNC engaged while searching → no phase step, PLL error in band through the lock` | unit, closed-loop | hold on a not-yet-locked deck never steps the grid |
+| `sync-engine: confidence dip on a synced deck before tempo lock → coasts, no reset to 1×` | unit | the trust gate keeps today's behaviour via `everLocked` |
+| `beatgrid: everLocked survives a tracker re-lock, cleared by clearManual` | unit | a dip during re-acquisition still coasts |
+| `sync-engine: SYNC engaged while searching with rough BPM off by 0.4 → PLL error in band; after release + re-SYNC the refined grid applies with one bounded step` | unit, closed-loop | the frozen rough grid is safe; re-SYNC applies the refinement |
+| `SyncScope hint clears after release and re-SYNC` | unit | the hint has a defined end |
 | `engine phaseSnap: exact ratio` | unit | rate pre-set = masterBpm / deckBpm unrounded |
 | `detect-score: new summary fields` | unit | lock time, drift p90/worst, ms per minute |
 
@@ -298,7 +322,7 @@ a deck that never locks keeps the dim whole BPM.
 deck (two `truth.json` tracks); nudge persists, then clears after seeking into different material; no long
 task > 50 ms with two decks detecting (Performance panel); 3–5 web-player tracks lock.
 
-**Docs touched at session end:** `docs/api/beatsync.md` (Beat grid + Tempo detection), GUARDRAILS row 4
+**Docs touched at session end:** `docs/api/beatsync.md` (Beat grid + Tempo detection), GUARDRAILS 2026-06-13 "sync: ratio used raw deckBpm"
 superseded note, a `docs/systems/beat-grid.md` card (via `/handoff`).
 
 **Decision log:**
@@ -325,11 +349,21 @@ superseded note, a `docs/systems/beat-grid.md` card (via `/handoff`).
   tracker locks; a 4-bar loop at that BPM no longer drifts against the other deck.
 - Crosses: worklet `peaks` (unchanged) → `DetectionDriver` (envelope history) → `GridTracker` (estimator +
   `refinePeriod`, lock state; no change test yet: a confirmed tempo change still needs `clearManual`) →
-  `BeatGrid.updateFromTracker` (no rounding; tap exact; typed/± integer) → `gridChanged` → `BpmDisplay`.
+  `BeatGrid.updateFromTracker` (no rounding; tap exact; typed/± integer; sync-hold check carried over) →
+  `gridChanged` → `BpmDisplay`; `engine.phaseSnap` exact ratio (moved here from slice 2: fractional BPMs need it).
 - `detect:eval`: time to tempo lock, loop drift p90/worst, detection ms per minute of audio.
 - Tests: `grid-tracker: fractional click converges`, `refinePeriod: long lag beats one window`,
-  `grid-tracker: aperiodic noise stays searching`, re-pinned `beatgrid` + `detection-driver: parity`,
-  `detect-score: new summary fields`.
+  `grid-tracker: aperiodic noise stays searching`, re-pinned `beatgrid`, `detect-score: new summary fields`;
+  carried over, not deferred: `beatgrid: sync-hold freezes the detector layer`; `engine phaseSnap: exact ratio`;
+  `bpmLocked` → `everLocked` in `BeatGrid`, the `sync.ts` trust gate and `engine-bridge.svelte.ts` (same meaning,
+  so it compiles and behaves as today); `beatgrid: everLocked survives a tracker re-lock, cleared by
+  clearManual` (stays true through searching → locked re-acquisition; false after `clearManual()`; a dip right after a
+  re-lock reaches the coast branch, not the 1× release); rename covers the `bpmIsLocked` getter + its `beatgrid.test.ts`
+  readers and the `BeatGridState` fixture in `test/unit/sync-engine.test.ts`; `sync-engine: confidence dip on a synced deck before tempo lock → coasts, no reset to 1×`;
+  `beatgrid: nudge in auto mode survives one tracker update`; `beatgrid: updateFromTracker maps anchorFrame to
+  anchorFrame·ONSET_HOP + ONSET_HOP/2 − ONSET_LATENCY_S·sr` (exact); `detection-driver: DeckTransport and
+  simulate.ts produce identical grid states for the same PCM` replaces the `LegacyHandler` parity test (old → new
+  in the commit body).
 - Verification: `npm run verify`; `npm run detect:eval` @0:00 and @30 % with delta vs d144aaa.
   QA in Chrome: two `truth.json` tracks; BPM within 0.05 of Traktor, dim → two decimals; 4-bar loop on
   deck A holds 1 min against deck B with no audible flam.
@@ -338,17 +372,21 @@ superseded note, a `docs/systems/beat-grid.md` card (via `/handoff`).
 ### Slice 2 — The grid holds still
 - Visible/audible: grid lines and the phase meter stop twitching on steady music; a nudge stays put until
   the detector re-locks to new material; a real tempo change re-locks once; while synced, SyncScope
-  shows "tempo changed?" instead of moving the grid.
+  shows "tempo changed?" (or "tempo refined, re-SYNC to apply" when SYNC was pressed while searching) instead of
+  moving the grid; re-SYNC is a manual step.
 - Crosses: `GridTracker` change test + hold mode → `BeatGrid` user offset layer (cleared on `relocked` /
-  `clearManual`), sync-hold freezes the detector layer → `sync.ts` `SyncDiag` flag → `SyncScope`;
-  `engine.phaseSnap` exact ratio.
+  `clearManual`), sync-hold freezes the detector layer → `sync.ts` `SyncDiag` flag → `SyncScope`.
 - Tests: `grid-tracker: steady jittered click → no jump`, `tempo step re-locks once`, `single outliers
   never re-lock`; `beatgrid: user offset survives updates, cleared on re-lock`, `sync-hold freezes the
-  detector layer`; `sync-engine: closed loop with real grid + tracker`; `engine phaseSnap: exact ratio`.
+  detector layer`; `sync-engine: closed loop with real grid + tracker`; `sync-engine: SYNC engaged while
+  searching → no phase step, PLL error in band through the lock`; `sync-engine: SYNC engaged while searching
+  with rough BPM off by 0.4 → PLL error in band; after release + re-SYNC the refined grid applies with one bounded
+  step`; `SyncScope hint clears after release and re-SYNC`.
 - Verification: `npm run verify`; `detect:eval` jumps/min @0:00 and @30 %. QA: nudge, then seek the source
   tab into a different track → nudge clears after re-lock; SYNC two decks for 2 min → SyncScope anchor-move
-  count stays 0 and phase error in band.
-- Stop: jumps/min ≤ 1 on the dev tracks; closed-loop test green; GUARDRAILS row 4 note drafted for session end.
+  count stays 0 and phase error in band; SYNC right after load (still searching) → hint appears, release and
+  re-press SYNC → refined grid applies, hint clears.
+- Stop: jumps/min ≤ 1 on the dev tracks; closed-loop test green; GUARDRAILS "ratio used raw deckBpm" note drafted for session end.
 
 ### Slice 3 — Targets, cost and the real world
 - Visible/audible: none new; the numbers reach the L1 targets on the dev tracks (held-out if the split
@@ -369,3 +407,14 @@ superseded note, a `docs/systems/beat-grid.md` card (via `/handoff`).
 - 2026-11-05 · L2 drafted (grid tracker on the onset stream; root causes from a code sweep). Deviations / open: L2 approval questions.
 - 2026-11-05 · L2 approved ("as suggested"; nudge cleared on re-lock); L3 drafted. Deviations / open: L3 approval questions.
 - 2026-11-05 · L3 approved ("continue"); L4 drafted, three slices; L4 approved ("rest approved"). Deviations / open: /verify-plan.
+- 2026-11-05 · /verify-plan round 1 (full, opus): 8 issues (2 HIGH, 3 slice-resolvable), ~71k tokens, total ~71k / budget 300k.
+  Applied: slice 1 carries sync-hold, nudge, exact phaseSnap ratio, latency-mapping and DeckTransport/simulate parity tests;
+  conversion stays in BeatGrid; Performance panel only; GUARDRAILS rows named by content. Open: HIGH 1, HIGH 2, MEDIUM 5.
+- 2026-11-05 · Round 1 decisions ("as recommended"): HIGH 1 hold freezes searching decks too, refined grid after release;
+  HIGH 2 `everLocked` keeps the trust gate; MEDIUM 5 effective anchor. Deviations / open: /verify-plan round 2.
+- 2026-11-05 · /verify-plan round 2 (diff, sonnet): 3 issues (1 HIGH, 2 slice-resolvable), ~26k tokens, total ~97k / budget 300k.
+  Round-1 HIGH 1, HIGH 2, MEDIUM 5 fixed. Applied: everLocked migration + gate in slice 1, engine-bridge in L3, reset rule
+  + test; slice 2 rough-BPM hold and hint-clearing tests. Open: round-2 HIGH 1 (mechanical fix applied, round 3 checks).
+- 2026-11-05 · /verify-plan round 3 (targeted, opus): 1 issue (0 HIGH, 1 slice-resolvable), ~24k tokens, total ~121k / budget 300k.
+  Round-2 HIGH fixed. Applied: everLocked reset list corrected, remaining bpmLocked readers named in slice 1.
+- 2026-11-05 · verified by plan-reviewer. Deviations / open: none.
