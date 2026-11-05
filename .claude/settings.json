@@ -1,0 +1,120 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git *)",
+      "PowerShell(git *)",
+      "Bash(npm run *)",
+      "PowerShell(npm run *)",
+      "Bash(npx vitest *)",
+      "PowerShell(npx vitest *)",
+      "Bash(npx tsx tools/*)",
+      "PowerShell(npx tsx tools/*)",
+      "Bash(npx svelte-check *)",
+      "PowerShell(npx svelte-check *)",
+      "Bash(npx wxt build*)",
+      "PowerShell(npx wxt build*)",
+      "Bash(node tools/*)",
+      "PowerShell(node tools/*)",
+      "Bash(cd *)",
+      "Bash(ls *)",
+      "Bash(cat *)",
+      "Bash(head *)",
+      "Bash(tail *)",
+      "Bash(wc *)",
+      "Bash(grep *)",
+      "Bash(sort *)",
+      "Bash(diff *)",
+      "Bash(echo *)",
+      "PowerShell(Get-Content *)",
+      "PowerShell(Get-ChildItem *)",
+      "PowerShell(Select-String *)",
+      "PowerShell(Test-Path *)",
+      "Bash(gh run *)",
+      "Bash(gh pr view *)",
+      "mcp__code-index__build_deep_index",
+      "mcp__code-context__query_repo",
+      "mcp__code-index__set_project_path",
+      "mcp__code-index__search_code_advanced",
+      "mcp__code-index__find_files",
+      "mcp__code-index__get_file_summary",
+      "mcp__code-index__get_symbol_body",
+      "Read(//d/Repositories/TabDecks/**)"
+    ],
+    "deny": [
+      "Bash(git push --force*)",
+      "PowerShell(git push --force*)",
+      "Bash(git push -f*)",
+      "PowerShell(git push -f*)",
+      "Bash(git reset --hard*)",
+      "PowerShell(git reset --hard*)",
+      "Bash(rm -rf *)",
+      "PowerShell(Remove-Item * -Recurse*)"
+    ],
+    "ask": [
+      "Bash(git push*)",
+      "PowerShell(git push*)",
+      "Bash(git clean*)",
+      "PowerShell(git clean*)",
+      "Bash(git checkout -- *)",
+      "PowerShell(git checkout -- *)",
+      "Bash(git restore *)",
+      "PowerShell(git restore *)",
+      "Bash(git stash drop*)",
+      "PowerShell(git stash drop*)",
+      "Bash(git branch -D *)",
+      "PowerShell(git branch -D *)",
+      "Bash(git rebase*)",
+      "PowerShell(git rebase*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard_generated.mjs\""
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__code-context__query_repo",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard_query_repo.mjs\""
+          },
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/ensure_ollama.mjs\"",
+            "timeout": 330
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/check_on_edit.mjs\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  },
+  "extraKnownMarketplaces": {
+    "caveman": {
+      "source": {
+        "source": "github",
+        "repo": "JuliusBrussee/caveman"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "caveman@caveman": true
+  }
+}

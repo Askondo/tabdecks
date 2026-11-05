@@ -16,6 +16,16 @@ tools/link-bridge/com.tabdecks.link.json
 tools/link-bridge/run-bridge.cmd
 tools/link-bridge/run-bridge.sh
 
+# Claude Code: personal
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
+.claude/cache/
+
+# Local secrets
+.env
+.env.*
+
 # Editor/OS noise
 .DS_Store
 Thumbs.db

@@ -45,6 +45,42 @@
     },
     {
       "type": "npm",
+      "script": "verify",
+      "label": "Check: all",
+      "detail": "tools/check.ts — boundaries, plan + tracking lint, typecheck, tests, build",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      }
+    },
+    {
+      "type": "npm",
+      "script": "verify:fast",
+      "label": "Check: all (fast, no build)",
+      "detail": "tools/check.ts --fast",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": true
+      }
+    },
+    {
+      "type": "shell",
+      "label": "Run: Chrome with extension",
+      "detail": "npm run build, then tools/launch_chrome.ts (Chrome for Testing + test-tone pages)",
+      "command": "npm run build && npm run chrome",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true
+      }
+    },
+    {
+      "type": "npm",
       "script": "check",
       "label": "Check (typecheck)",
       "detail": "svelte-check --tsconfig ./tsconfig.json",

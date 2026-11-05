@@ -1,0 +1,22 @@
+* text=auto
+
+# Source and docs: LF everywhere so diffs stay clean across machines
+*.ts      text eol=lf
+*.mjs     text eol=lf
+*.mts     text eol=lf
+*.svelte  text eol=lf
+*.json    text eol=lf
+*.md      text eol=lf
+*.html    text eol=lf
+*.yml     text eol=lf
+*.sh      text eol=lf
+*.cfg     text eol=lf
+*.example text eol=lf
+
+# Windows-only launchers keep CRLF
+*.cmd     text eol=crlf
+*.bat     text eol=crlf
+
+*.png     binary
+*.jpg     binary
+*.zip     binary

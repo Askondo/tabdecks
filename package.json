@@ -11,6 +11,8 @@
     "build:clean": "npm run clean && wxt build",
     "zip": "wxt zip",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "verify": "tsx tools/check.ts",
+    "verify:fast": "tsx tools/check.ts --fast",
     "test": "vitest run",
     "test:watch": "vitest",
     "chrome": "tsx tools/launch_chrome.ts",
