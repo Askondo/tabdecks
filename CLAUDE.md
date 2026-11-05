@@ -19,6 +19,7 @@ src/audio/
   eq.ts / crossfader.ts / master.ts / meters.ts / routing.ts
   ramps.ts                    setTargetAtTime helpers (+ rampAt for quantized scheduling)
   beatgrid.ts                 Per-deck beat grid (detect/tap/override/nudge, grid math)
+  detection-driver.ts         Detection cadence (estimates, re-lock, phrase) — shared with tools/detect-eval
   sync.ts                     PLL deck-to-deck tempo+phase sync; MasterClock abstraction
   link-client.ts              Ableton Link via the native-messaging bridge; MasterClock
   fx/                         FX plugin framework (types, registry, wrapper, echo, …)
@@ -33,6 +34,7 @@ tools/check.ts                ALL automated checks (npm run verify) + boundaries
 tools/launch_chrome.ts        Dev launcher (config: tools/dev.local.cfg, gitignored)
 tools/link-bridge/            Ableton Link native-messaging host: bridge.mjs + install/uninstall
 tools/testpage/tone.html      Test tone + click track for latency measurement
+tools/detect-eval/            Offline detection scoring vs Traktor grids on test-data/ (gitignored)
 ```
 
 ## Where things are (docs)
@@ -62,6 +64,7 @@ npm run chrome       # launch Chrome for Testing with built extension + test-ton
 npm run check        # svelte-check + TypeScript only
 npm run test         # vitest only (unit + dsp + render)
 npm run zip          # package for distribution
+npm run detect:eval  # score detection on test-data/ tracks; report + delta in test-data/reports/
 npm run link:install # install the Ableton Link bridge (Carabiner + native-messaging host)
 npm run link:uninstall
 ```

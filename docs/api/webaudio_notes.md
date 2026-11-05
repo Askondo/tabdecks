@@ -68,7 +68,8 @@ verify EQ kill depth, echo impulse spacing, and transport behavior deterministic
   mp3 and resamples to the context rate (verified on the `test-data/` tracks). Mono mix = (L+R)/2, as the
   transport worklet does. The decoder may differ from Traktor's by a constant start offset (mp3 encoder
   padding); the harness reports the mean signed phase error so a constant bias can be calibrated.
-- Measured 2026-11-05 (31 tracks, 48 kHz, offset 0.3): mean of per-track median phase errors −27 ms; on a
-  synthetic click track the detector itself reads ≈ +7 ms. Not calibrated yet (`decoderOffsetMs` = 0): the
-  remaining ≈ −34 ms may be mp3 padding or Traktor's marker convention.
+- The run's `bias` summary (median of per-track median phase errors) estimates that offset; it is not
+  calibrated yet (`--decoder-offset` defaults to 0). Part of it is the detector's own onset offset, which the
+  synthetic click track in `test/unit/detect-score.test.ts` isolates; the rest is mp3 padding or Traktor's
+  marker convention.
 

@@ -13,7 +13,7 @@ run `/feature` first; no tag = Low tier, just do it.
 - WAV export of the recorded song (history ring holds 600 s) · Moderate · needs plan · [notes](done/2026-06-13-sync-waveforms-drops.md)
 - Audio file drag-and-drop with offline BPM pre-analysis · Moderate · needs plan · [notes](done/2026-06-13-ui-mirror-sync-accuracy.md)
 - Better detection, no ML: exact BPM by repetition, track-start cue, structure votes for the 1, confidence · High · needs
-  plan · after the harness · [direction](../ideas/detection-first.md)
+  plan · measure with `npm run detect:eval` · [direction](../ideas/detection-first.md) · [harness](done/2026-11-05-detection-harness.md)
 - Prepare-then-play flow: analysis lead-in, Cue to bar 1, lag indicator, tap-1 fallback · High · needs plan · after
   better detection · [parked plan](2026-11-05-guided-downbeat.md) · [direction](../ideas/detection-first.md)
 - Page control (seek/play the source tab, e.g. YouTube) · Critical · parked: only if harness/QA shows clear gain; needs
@@ -23,6 +23,8 @@ run `/feature` first; no tag = Low tier, just do it.
 
 ## bug
 
+- UI shows an arbitrary "1" (`downbeatOffset ?? 0`) while none is detected (~16 bars after load); say "1?" instead · Low ·
+  fold into better detection · [harness](done/2026-11-05-detection-harness.md)
 - Closed/re-assigned tab: deck shows "Disconnected" only in the subtitle; re-capture fails with "Cannot capture a tab
   with an active stream" · Low · [QA](../testing.md) §3
 - Quantize ON: STUTTER flickers before the downbeat, armed colour shows only briefly on the playhead · Low · [QA](../testing.md) §3b

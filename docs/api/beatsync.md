@@ -37,15 +37,20 @@ first enters timeshift.
   `estimate()` also reports the runner-up `altBpm`/`altScore` (octave/close-call diagnostics).
 - **Drop/gap handling:** the inducer tracks a rhythmical gap (≥1.5 s of no onsets vs a
   decaying flux peak). On gap-end it drops the stale window and re-locks from ~3 beats of the
-  last tempo (`transport` then estimates every peaks burst until re-locked, not the ~1 Hz
+  last tempo (`DetectionDriver` then estimates every peaks burst until re-locked, not the ~1 Hz
   cadence). `inRhythmicalGap` + `DeckTransport.inGapNow()` (which also looks *ahead* of a
   timeshift playhead via `BandStore` energy) make the `SyncEngine` **coast** through a drop
   rather than chase a vanished beat.
+- **Cadence** lives in `DetectionDriver` (`src/audio/detection-driver.ts`): when estimates run, the fast
+  re-lock after a gap, and phrase updates. `DeckTransport` and the offline harness (`tools/detect-eval`,
+  `npm run detect:eval`) share it, so a detector change is measured on exactly what ships.
 - **Phrase / downbeat** (`src/dsp/phrase.ts`): low-band energy sampled per beat → the bar's
   downbeat (loudest beat-of-4) + phrase length (8/16/32 bars by bar-energy autocorrelation),
   stored on `BeatGrid` (`phraseBars`, `downbeatOffset`) and shown in BpmDisplay. (Quantize
   phrase-quantum + sync phrase-align are follow-ons — the detection is wired, the alignment use
   is not yet.)
+  The "1" is stored only when `detectPhrase` also finds phrase structure (confidence gate in
+  `DetectionDriver`); until then the UI falls back to `downbeatOffset ?? 0`, an arbitrary beat.
 
 ## Quantize (`src/audio/engine.ts` + worklet action queue)
 

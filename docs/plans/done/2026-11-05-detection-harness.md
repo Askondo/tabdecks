@@ -2,12 +2,12 @@
 
 - **Tier:** Moderate (why: a tools script plus a pure refactor inside `src/audio/transport.ts`; no
   runtime message, worklet port message, settings field, topology or permission change)
-- **Status:** slice 2 done (all slices done; `/session-end` closes it)
+- **Status:** closed
 - **Serves:** vision §Target Users 1 (live DJs); USP "Ableton Link tempo sync" (sync, loops and bar-align
   stand on the detected grid and its "1")
-- **OPEN.md entry:** yes
+- **OPEN.md entry:** no (closed)
 - **Review budget:** Moderate (`docs/WORKFLOW.md` §4); running total in the Log
-- **Inherits:** none · direction: [detection-first](../ideas/detection-first.md)
+- **Inherits:** none · direction: [detection-first](../../ideas/detection-first.md)
 
 ---
 
