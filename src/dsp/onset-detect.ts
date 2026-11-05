@@ -9,6 +9,11 @@
 
 export const ONSET_HOP = 512;
 
+/** How late an onset frame's centre sits behind the kick attack, on average, in seconds (band-filter group
+ *  delay + RMS build-up across the hop). Measured on synthetic kicks over all frame phases; subtract it when
+ *  turning an onset frame into a beat position. Pinned by `beat anchor timing` in test/unit/detect-score.test.ts. */
+export const ONSET_LATENCY_S = 0.0047;
+
 /** One-pole lowpass: y += k·(x − y). */
 class OnePole {
   private y = 0;

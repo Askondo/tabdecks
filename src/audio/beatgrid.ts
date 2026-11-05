@@ -1,4 +1,4 @@
-import { ONSET_HOP } from '@/dsp/onset-detect';
+import { ONSET_HOP, ONSET_LATENCY_S } from '@/dsp/onset-detect';
 import type { TempoEstimate } from '@/dsp/tempo-induction';
 
 export interface BeatGridState {
@@ -111,7 +111,7 @@ export class BeatGrid {
       return;
     }
 
-    const newAnchor = est.anchorFrame * ONSET_HOP + ONSET_HOP / 2;
+    const newAnchor = est.anchorFrame * ONSET_HOP + ONSET_HOP / 2 - ONSET_LATENCY_S * this.sampleRate;
 
     if (this.bpm === null) {
       // First lock (or re-lock after silence unlock).

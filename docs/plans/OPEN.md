@@ -11,11 +11,12 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Next up
 
-- Beat timing bias fix-track ([BACKLOG](BACKLOG.md) bug): every hit20/phase number is unreliable until it is
-  calibrated, and Plan A's slices measure against it. `/slice fix <the bias line>`
+- `/verify-plan docs/plans/2026-11-05-exact-tempo-stable-grid.md`: plan A is approved through L4; the bias fix-track
+  that had to run first is done.
 
 ## Waiting on you
 
+- Check 2–3 Traktor markers by eye against the kick attack (truth offset ≈ −40 ms, [BACKLOG](BACKLOG.md) test-gap)
 - Mark ~100 test tracks in Traktor (marker on the 1) for the frozen 70 / 30 split; Plan B is judged on it
 - Email Ableton (`link-devs@ableton.com`) about Link Audio licence terms ([06](../Business/06_open_questions.md) Legal)
 

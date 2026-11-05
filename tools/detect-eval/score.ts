@@ -53,7 +53,9 @@ export interface ScoreOptions {
   tolMs?: number;
   /** A "1" or anchor moving more than this counts as a change, ms. */
   moveMs?: number;
-  /** Constant decoder-vs-Traktor offset added to truth positions, ms (calibrated once). */
+  /** Constant offset added to truth positions, ms: Traktor's timeline vs our decode (name kept for report
+   *  compatibility; the decoder itself is sample-accurate). Uncalibrated until verified, see
+   *  docs/api/webaudio_notes.md "Offline decode in Node". */
   decoderOffsetMs?: number;
 }
 

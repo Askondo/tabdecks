@@ -23,8 +23,8 @@ run `/feature` first; no tag = Low tier, just do it.
 
 ## bug
 
-- Beat timing bias ≈ −37 ms in `detect:eval` (hit20 9 %): verify the mp3 decoder offset, measure live capture with
-  `tools/testpage/tone.html`, record in `docs/api/webaudio_notes.md` · Low · runs first · [A L1](2026-11-05-exact-tempo-stable-grid.md)
+- Tap tempo records taps at the write edge (`status.written`), but the user hears `readPos` + output latency: tap grids
+  land late in timeshift (review finding 2026-11-05, unverified) · Low · [notes](../api/webaudio_notes.md)
 - UI shows an arbitrary "1" (`downbeatOffset ?? 0`) while none is detected (~16 bars after load); say "1?" instead · Low ·
   fold into better detection B · [harness](done/2026-11-05-detection-harness.md)
 - Closed/re-assigned tab: deck shows "Disconnected" only in the subtitle; re-capture fails with "Cannot capture a tab
@@ -36,6 +36,10 @@ run `/feature` first; no tag = Low tier, just do it.
 
 ## test-gap
 
+- Harness truth offset (≈ −40 ms Traktor vs our decode) unverified: owner checks 2–3 Traktor markers by eye against the
+  kick attack, then it becomes the `--decoder-offset` default · Low · [notes](../api/webaudio_notes.md)
+- Output-latency measurement with `tools/testpage/tone.html` for tap tempo and Link phase (tone click is 60 BPM, below
+  `BPM_MIN`, so it never locks a grid) · Low · [notes](../api/webaudio_notes.md)
 - Repeatable end-to-end latency measurement (the 240 fps film test, automated: median/p95/worst, dropouts; Win + macOS) ·
   Moderate · [review](../research/2026-11-05-architecture-review.md) §B6
 - Beat This! offline reference column in `detect:eval` (local Python, MIT weights, never shipped; sets Plan B targets) ·

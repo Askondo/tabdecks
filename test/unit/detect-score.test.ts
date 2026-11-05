@@ -5,11 +5,12 @@ import { simulate } from '../../tools/detect-eval/simulate';
 import { diff, markerSuspects, score, summarize, type Report, type ReportRow } from '../../tools/detect-eval/score';
 
 const SR = 48000;
+const SR48 = SR;
 
 /** 4/4 kick track: a kick on every beat (`accent` × on beats 2–4), off-beat hats, first "1" at `firstOneS`.
  *  `phrased`: bars 8–15 of every 16-bar phrase are half as loud (live detection only reports a "1" when it
  *  also finds phrase structure — see detectPhrase confidence gate in DetectionDriver.updatePhrase). */
-function clickTrack(bpm: number, seconds: number, firstOneS: number, accent = 1, phrased = true): Float32Array {
+function clickTrack(bpm: number, seconds: number, firstOneS: number, accent = 1, phrased = true, SR = SR48): Float32Array {
   const pcm = new Float32Array(Math.round(seconds * SR));
   const period = (60 / bpm) * SR;
   let seed = 1;
@@ -132,6 +133,26 @@ describe('detect-eval on a synthetic click track', () => {
     const sc = score(flatSnaps, truth, SR, 0);
     const wrongShare = sc.wrongBeat.reduce((a, b) => a + b, 0) / flatSnaps.length;
     expect(wrongShare > 0.1 && (sc.confWhenWrong ?? 0) > 0.5).toBe(false);
+  });
+});
+
+describe('beat anchor timing', () => {
+  // The grid beat must sit on the kick attack, not where the onset frame registers it. Averaged over
+  // kick positions across one 512-sample onset frame so frame quantization (±5 ms) cancels and only a
+  // systematic latency remains. Before the fix the detector was ~+4.8 ms late (anchor = frame centre).
+  // 48 kHz only: the mixer's AudioContext is pinned to 48 kHz (docs/api/webaudio_notes.md). At 44.1 kHz half the
+  // phases lock to an integer-rounded wrong BPM (125 → 126), a tempo error better detection A removes.
+  it.each([48000])('places beats on the kick attack within ±1.5 ms on average across frame phases at %i Hz', (sr) => {
+    const bpm = 125;
+    const errs: number[] = [];
+    for (let j = 0; j < 8; j++) {
+      const firstOneS = 0.5 + (j * 64) / sr; // 8 phases, 64 samples apart = one onset frame
+      const pcm = clickTrack(bpm, 30, firstOneS, 1, false, sr);
+      const sc = score(simulate(pcm, sr, { startSample: 0, durationS: 30 }), { bpm, downbeatMs: firstOneS * 1000 }, sr, 0);
+      errs.push(sc.phaseMedMs!);
+    }
+    const mean = errs.reduce((a, b) => a + b, 0) / errs.length;
+    expect(Math.abs(mean)).toBeLessThan(1.5);
   });
 });
 

@@ -66,10 +66,22 @@ verify EQ kill depth, echo impulse spacing, and transport behavior deterministic
 
 - `new OfflineAudioContext(2, 1, sampleRate).decodeAudioData(arrayBuffer)` from `node-web-audio-api` decodes
   mp3 and resamples to the context rate (verified on the `test-data/` tracks). Mono mix = (L+R)/2, as the
-  transport worklet does. The decoder may differ from Traktor's by a constant start offset (mp3 encoder
-  padding); the harness reports the mean signed phase error so a constant bias can be calibrated.
-- The run's `bias` summary (median of per-track median phase errors) estimates that offset; it is not
-  calibrated yet (`--decoder-offset` defaults to 0). Part of it is the detector's own onset offset, which the
-  synthetic click track in `test/unit/detect-score.test.ts` isolates; the rest is mp3 padding or Traktor's
-  marker convention.
+  transport worklet does.
+- **The decoder is sample-accurate** (verified 2026-11-05): a click train encoded with ffmpeg/libmp3lame decodes
+  within 0.1 ms of the source at 44.1 and 48 kHz, so the LAME/Xing gapless header (encoder delay) is honoured.
+  All `test-data/` tracks carry that header.
+- **Detector latency:** an onset frame's centre sits a few ms behind the kick attack (band-filter delay + RMS
+  build-up), averaged over frame phases. `ONSET_LATENCY_S` in `src/dsp/onset-detect.ts` removes it when
+  `BeatGrid` turns an onset frame into a beat position; pinned by `beat anchor timing` in
+  `test/unit/detect-score.test.ts` at 48 kHz (the mixer's pinned rate). For a detected grid against its own deck's audio and for
+  deck-to-deck sync this is the whole timing error: the grid lives on the recorded timeline, so capture latency
+  shifts audio and grid together. It does **not** cover anything that crosses into wall-clock or output time
+  (tap tempo records taps at the write edge while the user hears `readPos` plus output latency; Link phase):
+  those need the `tools/testpage/tone.html` output-latency measurement (BACKLOG test-gap).
+- **Truth offset (unverified):** what remains of the harness `bias` (summary `bias`, run with the default
+  `--decoder-offset 0`) is a near-constant offset between Traktor's beat positions and our decode: about the same
+  at 0:00 and 30 %, no visible dependence on the files' encoder-delay field. An attempt to confirm it from the
+  signal (kick attack vs Traktor marker) was too noisy to decide. Until the owner checks a few markers by eye in
+  Traktor, it is not baked in: `--decoder-offset <bias>` gives detection-only `phase`/`hit20` for a run, and
+  reports with different offsets are never diffed against each other.
 
