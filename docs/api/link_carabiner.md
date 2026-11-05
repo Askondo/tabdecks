@@ -79,7 +79,8 @@ not audio peers). To get the TabDecks mix into another app **in sync today**, ro
 output through a **virtual audio device** (VB-Cable on Windows, BlackHole on macOS) while Link
 keeps tempo locked.
 
-Real Link Audio would require a **native daemon** implementing the protocol (references:
-`VoidLinkAudio`, `ofxAbletonLinkAudio`) plus a way to stream the mix out of the page. Whether
-that's worth building is the subject of the de-risk spike in
-`docs/Business/05_link_audio_device.md` ("Link Audio spike").
+Real Link Audio needs a **native companion** process that embeds Ableton's official Link SDK: the
+`Ableton/link` repository ships Link Audio (`LinkAudio.hpp`, documented there, example `LinkAudioHut`;
+verified 2026-11-05). Licence: GPLv2+ or a proprietary licence from Ableton. The mix would reach the
+companion from the mixer page (localhost PCM stream or a virtual audio device). The idea and its open
+questions: `docs/ideas/link-audio-companion.md`; background in `docs/research/2026-11-05-architecture-review.md`.

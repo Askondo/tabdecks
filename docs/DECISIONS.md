@@ -80,6 +80,8 @@ Template:
   never by extension code.
 - Consequences: Link gives tempo and beat only, never Link Audio (a documented spike, `docs/Business/05`).
   Install is `npm run link:install`.
+- Note 2026-11-05: Ableton's official Link SDK now includes Link Audio. Carabiner stays for tempo sync; a future
+  Link Audio companion would embed the SDK directly (`docs/ideas/link-audio-companion.md`). Not a change to this ADR.
 
 ## ADR-007 — Agent search tooling: code-context (compact), code-index with ripgrep, local Ollama
 - Status / date: Accepted by the human 2026-11-05 (proposed: agent, workflow transfer; measured and accepted in Graveworks ADR-012) · 2026-11-05
@@ -103,3 +105,17 @@ Template:
 - Alternatives: `manual` mode; user scope (reaches every repo); the `npx` CLI (telemetry on by default).
 - Consequences: `/caveman off` turns it off for a session; rollback is removing the two `caveman` entries from
   `.claude/settings.json` and deleting `.caveman.json`. Never install the `npx` CLI without a new ADR.
+
+## ADR-009 — Detection stays ML-free in the product; learned models only as offline benchmark references
+- Status / date: Proposed (agent, from the 2026-11-05 architecture review; owner agreed "as suggested") · 2026-11-05
+- Context: the outside review (`docs/research/2026-11-05-architecture-review.md` §C) recommends replacing the
+  blanket "no ML" stance with "ML must win a benchmark". Published causal models still miss many downbeats, and
+  shipping a model raises CPU, size and licence questions (madmom models are non-commercial; Beat This! is MIT).
+- Decision: the shipped detector stays signal-processing only. Learned models (e.g. Beat This!) may run in an
+  offline tool against `test-data/` as a reference ceiling, outside `npm run verify` and never bundled. A model
+  enters the product only through a new ADR, after it wins on `npm run detect:eval` metrics on held-out tracks and
+  passes CPU and licence checks.
+- Alternatives: keep "no ML" absolute (no ceiling to compare against); adopt a model now (unproven on our music
+  and browser budget).
+- Consequences: an offline reference tool may need Python or another runtime; that tool is its own decision
+  (new dependency → ADR) inside the detection plan.

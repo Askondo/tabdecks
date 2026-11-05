@@ -16,8 +16,8 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Waiting on you
 
-- Architecture review: send [the research brief](../research/2026-11-05-architecture-review-brief.md) out; its answers may
-  reopen ADR-001/002/006 (Link Audio needs native code)
+- Email Ableton (`link-devs@ableton.com`) about Link Audio licence terms ([06](../Business/06_open_questions.md) Legal); accept or reject
+  ADR-009 (detection ML-free, models only as offline reference)
 
 ## Eight-week review
 

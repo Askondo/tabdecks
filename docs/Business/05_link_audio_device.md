@@ -58,6 +58,9 @@ This positions it as: **“one device, one deck”** — a hardware companion to
 
 ## Link Audio spike (de-risk before building) — STATUS: TODO
 
+> 2026-11-05: Ableton's official Link SDK now ships Link Audio, so step 2 uses `Ableton/link`
+> (`LinkAudioHut`) instead of the reverse-engineered references. See `docs/ideas/link-audio-companion.md`.
+
 Decision (2026-06): before committing to a multi-week native daemon, run a time-boxed
 (~1–2 day) spike. **The TabDecks extension itself can never be a Link Audio source** (Chrome
 sandbox + Carabiner is tempo-only); real Link Audio needs a native daemon + a way to stream
