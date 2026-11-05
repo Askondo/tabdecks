@@ -7,12 +7,11 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Active
 
-- none
+- [Offline detection test harness](2026-11-05-detection-harness.md) · Moderate · approved, next: slice 1
 
 ## Next up
 
-- Offline detection test harness ([BACKLOG](BACKLOG.md) feature): QA showed most sync/loop failures trace to the
-  downbeat; better detection needs a measurable baseline on `test-data/` first. Start with `/feature`
+- none until the harness lands (then: better detection, [BACKLOG](BACKLOG.md))
 
 ## Waiting on you
 

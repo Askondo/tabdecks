@@ -12,8 +12,6 @@ run `/feature` first; no tag = Low tier, just do it.
   needs plan · [notes](done/2026-06-13-sync-waveforms-drops.md)
 - WAV export of the recorded song (history ring holds 600 s) · Moderate · needs plan · [notes](done/2026-06-13-sync-waveforms-drops.md)
 - Audio file drag-and-drop with offline BPM pre-analysis · Moderate · needs plan · [notes](done/2026-06-13-ui-mirror-sync-accuracy.md)
-- Offline detection test harness: decode `test-data/` tracks in Node, run `src/dsp` detectors, score BPM error, beat and
-  downbeat hit rate, time-to-correct vs Traktor grids · Moderate · needs plan · [direction](../ideas/detection-first.md)
 - Better detection, no ML: exact BPM by repetition, track-start cue, structure votes for the 1, confidence · High · needs
   plan · after the harness · [direction](../ideas/detection-first.md)
 - Prepare-then-play flow: analysis lead-in, Cue to bar 1, lag indicator, tap-1 fallback · High · needs plan · after
