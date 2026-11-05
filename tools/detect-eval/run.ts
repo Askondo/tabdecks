@@ -1,11 +1,15 @@
-// Offline detection evaluator: `npm run detect:eval [-- --offset 0.3 --sr 48000 --seconds 90 --files <substr>]`.
-// Decodes each track in test-data/truth.json, simulates a capture start at --offset (fraction of the
-// track, nudged out of quiet passages), runs the mixer's detection pipeline and prints one row per track.
-import { existsSync, readFileSync } from 'node:fs';
+// Offline detection evaluator:
+//   npm run detect:eval [-- --offsets 0,0.3 --sr 48000 --seconds 90 --decoder-offset 0 --files <substr>]
+// Decodes each track in test-data/truth.json, simulates a capture start at each offset (fraction of the
+// track; mid-track starts are nudged out of quiet passages), runs the mixer's detection pipeline, prints
+// one row per track and offset, writes a JSON report to test-data/reports/ and shows the change against
+// the previous full report with the same settings. --files runs a subset and saves nothing.
+import { execSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { OfflineAudioContext } from 'node-web-audio-api';
 import { simulate } from './simulate';
-import { score, type TrackScore } from './score';
+import { diff, markerSuspects, score, summarize, type Report, type ReportRow, type Summary } from './score';
 
 interface TruthTrack {
   file: string;
@@ -15,6 +19,10 @@ interface TruthTrack {
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const TEST_DATA = join(ROOT, 'test-data');
+const REPORTS = join(TEST_DATA, 'reports');
+const TOL_MS = 70;
+const KNOWN_GAPS =
+  'not simulated: codec loss, tab volume, main-thread jank bunching status ticks; decoder offset per --decoder-offset';
 
 function arg(name: string, fallback: string): string {
   const i = process.argv.indexOf(`--${name}`);
@@ -31,8 +39,10 @@ async function decodeMono(path: string, sampleRate: number): Promise<Float32Arra
   return mono;
 }
 
-/** First start ≥ fraction·length whose next 4 s are all clearly audible (not inside a breakdown). */
+/** 0 → the very start. Otherwise the first start ≥ fraction·length whose next 4 s are clearly audible
+ *  (not inside a breakdown), placed deliberately off a second/bar boundary. */
 function pickStart(pcm: Float32Array, sr: number, fraction: number): number {
+  if (fraction <= 0) return 0;
   const sec = Math.floor(pcm.length / sr);
   const rms: number[] = [];
   for (let s = 0; s < sec; s++) {
@@ -43,11 +53,54 @@ function pickStart(pcm: Float32Array, sr: number, fraction: number): number {
   const med = [...rms].sort((a, b) => a - b)[Math.floor(rms.length / 2)] ?? 0;
   let s = Math.floor(fraction * sec);
   while (s < sec - 100 && rms.slice(s, s + 4).some((v) => v < 0.5 * med)) s++;
-  return Math.round((s + 0.37) * sr); // deliberately off a second/bar boundary
+  return Math.round((s + 0.37) * sr);
 }
 
-const f = (v: number | null, d = 1): string => (v === null ? '—' : v.toFixed(d));
-const pct = (v: number | null): string => (v === null ? '—' : `${Math.round(v * 100)}%`);
+const f = (v: number | null | undefined, d = 1): string => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(d));
+const pct = (v: number | null | undefined): string => (v == null ? '—' : `${Math.round(v * 100)}%`);
+const signed = (v: number | undefined, d = 1): string => (v === undefined ? '' : `${v >= 0 ? '+' : ''}${v.toFixed(d)}`);
+
+const HEADER =
+  'track'.padEnd(36) +
+  'BPMerr  lock s  phase  hit20  shown1  1 ok  1 none  1mv/m  jmp/m  drift4  conf ok/bad  wrong 2/3/4';
+
+function rowLine(r: ReportRow): string {
+  const name = r.file.replace(/\.mp3$/i, '').slice(0, 34).padEnd(36);
+  if (!r.score) return `${name}skipped: ${r.skipped}`;
+  const s = r.score;
+  return (
+    name +
+    `${f(s.bpmErr, 2).padStart(6)}${s.octave ? '×' : ' '} ${f(s.lockS).padStart(6)}  ${f(s.phaseMedMs).padStart(5)}` +
+    `  ${pct(s.hit20).padStart(5)}  ${pct(s.displayedOneShare).padStart(6)}  ${pct(s.oneCorrectShare).padStart(4)}` +
+    `  ${pct(s.oneMissingShare).padStart(6)}  ${f(s.oneChangesPerMin).padStart(5)}  ${f(s.gridJumpsPerMin).padStart(5)}` +
+    `  ${f(s.loopDrift4Ms).padStart(6)}  ${f(s.confWhenRight, 2).padStart(5)}/${f(s.confWhenWrong, 2).padEnd(5)}` +
+    `  ${s.wrongBeat.join('/')}`
+  );
+}
+
+function summaryLine(label: string, s: Summary): string {
+  return (
+    `SUMMARY @${label} · ${s.tracks} tracks · locked ${s.locked} · BPM ±1 ${s.bpmWithin1} · octave ${s.octave}` +
+    ` · shown "1" ${pct(s.displayedOne)} · "1" ok ${pct(s.oneCorrect)} · "1" none ${pct(s.oneMissing)}` +
+    ` · 1-moves/min ${f(s.oneMovesPerMin)} · jumps/min ${f(s.gridJumpsPerMin)} · median |drift4| ${f(s.absLoopDrift4Ms)} ms` +
+    ` · hit20 ${pct(s.hit20)} · hit70 ${pct(s.hit70)} · bias ${f(s.phaseBiasMs)} ms` +
+    ` · full lock ${s.lockedFully} (mean ${f(s.meanLockS)} s)`
+  );
+}
+
+function previousReport(settings: Report['settings']): Report | null {
+  if (!existsSync(REPORTS)) return null;
+  const files = readdirSync(REPORTS).filter((n) => n.endsWith('.json')).sort().reverse();
+  for (const n of files) {
+    try {
+      const r = JSON.parse(readFileSync(join(REPORTS, n), 'utf8')) as Report;
+      if (JSON.stringify(r.settings) === JSON.stringify(settings)) return r;
+    } catch {
+      // unreadable report: ignore
+    }
+  }
+  return null;
+}
 
 async function main(): Promise<void> {
   const truthPath = join(TEST_DATA, 'truth.json');
@@ -55,45 +108,86 @@ async function main(): Promise<void> {
     console.error(`detect:eval needs ${truthPath} (private test data, see docs/ideas/detection-first.md)`);
     process.exit(1);
   }
-  const offset = Number(arg('offset', '0.3'));
+  const offsets = arg('offsets', '0,0.3').split(',').map(Number).filter((v) => Number.isFinite(v));
   const sr = Number(arg('sr', '48000'));
   const seconds = Number(arg('seconds', '90'));
+  const decoderOffsetMs = Number(arg('decoder-offset', '0'));
   const only = arg('files', '').toLowerCase();
+  const settings: Report['settings'] = { sampleRate: sr, seconds, offsets, tolMs: TOL_MS, decoderOffsetMs };
   const tracks = (JSON.parse(readFileSync(truthPath, 'utf8')) as { tracks: TruthTrack[] }).tracks;
 
-  console.log(`detect:eval · offset ${offset} · ${sr} Hz · ${seconds} s window · tol ±70 ms`);
-  console.log('track'.padEnd(44) + 'BPMerr  oct  lock s  phase ms   "1" ok  "1" none  1-moves/min  wrong 2/3/4');
-  const rows: TrackScore[] = [];
+  console.log(`detect:eval · offsets ${offsets.join(', ')} · ${sr} Hz · ${seconds} s window · tol ±${TOL_MS} ms`);
+  console.log(`  ${KNOWN_GAPS}`);
   const t0 = Date.now();
+  const rows: ReportRow[] = [];
   for (const t of tracks) {
     if (only && !t.file.toLowerCase().includes(only)) continue;
-    const name = t.file.replace(/\.mp3$/i, '').slice(0, 42).padEnd(44);
-    if (t.gridMarkersMs.length !== 1) { console.log(`${name}skipped: ${t.gridMarkersMs.length} grid markers`); continue; }
+    const skip = (why: string): void => { for (const o of offsets) rows.push({ file: t.file, offset: o, startS: 0, score: null, skipped: why }); };
+    if (t.gridMarkersMs.length !== 1) { skip(`${t.gridMarkersMs.length} grid markers`); continue; }
     const path = join(TEST_DATA, 'tracks', t.file);
-    if (!existsSync(path)) { console.log(`${name}skipped: file missing`); continue; }
+    if (!existsSync(path)) { skip('file missing'); continue; }
+    let pcm: Float32Array;
     try {
-      const pcm = await decodeMono(path, sr);
-      const start = pickStart(pcm, sr, offset);
-      const snaps = simulate(pcm, sr, { startSample: start, durationS: seconds });
-      const sc = score(snaps, { bpm: t.bpm, downbeatMs: t.gridMarkersMs[0]! }, sr, start);
-      rows.push(sc);
-      console.log(
-        name + `${f(sc.bpmErr, 2).padStart(6)}  ${sc.octave ? 'OCT' : ' - '}  ${f(sc.firstLockS).padStart(6)}  ${f(sc.phaseMedMs).padStart(8)}` +
-          `   ${pct(sc.oneCorrectShare).padStart(5)}   ${pct(sc.oneMissingShare).padStart(6)}   ${f(sc.oneChangesPerMin).padStart(10)}   ${sc.wrongBeat.join('/')}`,
-      );
+      pcm = await decodeMono(path, sr);
     } catch (e) {
-      console.log(`${name}skipped: ${(e as Error).message}`);
+      skip(`decode failed: ${(e as Error).message}`);
+      continue;
+    }
+    for (const o of offsets) {
+      const start = pickStart(pcm, sr, o);
+      const snaps = simulate(pcm, sr, { startSample: start, durationS: seconds });
+      const sc = score(snaps, { bpm: t.bpm, downbeatMs: t.gridMarkersMs[0]! }, sr, start, { tolMs: TOL_MS, decoderOffsetMs });
+      rows.push({ file: t.file, offset: o, startS: start / sr, score: sc });
     }
   }
-  const ok = rows.filter((r) => r.oneCorrectShare !== null);
-  const mean = (xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-  const phases = rows.map((r) => r.phaseMedMs).filter((v): v is number => v !== null);
-  const bpmOk = rows.filter((r) => r.bpmErr !== null && !r.octave && Math.abs(r.bpmErr) < 1).length;
-  console.log(
-    `SUMMARY ${rows.length} tracks · locked ${ok.length} · BPM within ±1: ${bpmOk} · octave: ${rows.filter((r) => r.octave).length}` +
-      ` · mean "1" ok ${pct(mean(ok.map((r) => r.oneCorrectShare!)))} · mean 1-moves/min ${f(mean(ok.map((r) => r.oneChangesPerMin ?? 0)))}` +
-      ` · phase bias (mean of medians) ${f(mean(phases))} ms · ${((Date.now() - t0) / 1000).toFixed(0)} s`,
-  );
+
+  const summary: Record<string, Summary> = {};
+  for (const o of offsets) {
+    const mine = rows.filter((r) => r.offset === o);
+    console.log(`\n── capture start ${o === 0 ? '0:00' : `${Math.round(o * 100)} % in`} ──`);
+    console.log(HEADER);
+    for (const r of mine) console.log(rowLine(r));
+    summary[String(o)] = summarize(mine);
+  }
+  console.log('');
+  for (const o of offsets) console.log(summaryLine(String(o), summary[String(o)]!));
+
+  const biases = Object.values(summary).map((s) => s.phaseBiasMs).filter((v): v is number => v !== null);
+  if (biases.length) {
+    const bias = biases.reduce((a, b) => a + b, 0) / biases.length;
+    const suspects = markerSuspects(rows, bias);
+    console.log(`marker suspect (steady phase > 40 ms from the ${f(bias)} ms bias): ${suspects.length ? suspects.join(' · ') : 'none'}`);
+  }
+
+  let commit = 'unknown';
+  try {
+    commit = execSync('git rev-parse --short HEAD', { cwd: ROOT }).toString().trim();
+  } catch {
+    // not a git checkout
+  }
+  const report: Report = { createdAt: new Date().toISOString(), commit, settings, rows, summary };
+  if (only) {
+    console.log(`(--files: subset run, no report saved) · ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+    return;
+  }
+  const prev = previousReport(settings);
+  if (prev) {
+    const d = diff(prev, report);
+    console.log(`\nΔ vs ${prev.createdAt} (${prev.commit}):`);
+    for (const [o, ds] of Object.entries(d.summary)) {
+      const parts = Object.entries(ds)
+        .filter(([, v]) => v !== undefined && Math.abs(v) > 1e-9)
+        .map(([k, v]) => `${k} ${signed(v, k.endsWith('Ms') || k.endsWith('S') || k.endsWith('Min') ? 1 : 3)}`);
+      console.log(`  @${o}: ${parts.length ? parts.join(' · ') : 'no change'}`);
+    }
+    for (const t of d.tracks) console.log(`  ${t.key}: shown "1" ${signed(t.displayedOne * 100, 0)} pts`);
+  } else {
+    console.log('\nno previous report with these settings: this run is the baseline');
+  }
+  mkdirSync(REPORTS, { recursive: true });
+  const out = join(REPORTS, `${report.createdAt.replace(/[:.]/g, '-')}.json`);
+  writeFileSync(out, JSON.stringify(report, null, 1));
+  console.log(`report: ${out} · ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }
 
 void main();

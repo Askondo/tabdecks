@@ -2,7 +2,7 @@
 
 - **Tier:** Moderate (why: a tools script plus a pure refactor inside `src/audio/transport.ts`; no
   runtime message, worklet port message, settings field, topology or permission change)
-- **Status:** slice 1 done
+- **Status:** slice 2 done (all slices done; `/session-end` closes it)
 - **Serves:** vision §Target Users 1 (live DJs); USP "Ableton Link tempo sync" (sync, loops and bar-align
   stand on the detected grid and its "1")
 - **OPEN.md entry:** yes
@@ -72,6 +72,9 @@ the existing `node-web-audio-api`).
       "3 Letters" (116 BPM), Johannes Brecht "All We Got" (128), Robag Wruhme "Veddel Baav" (minimal).
 - [x] **Headlines:** "1" correct share, "1" changes/min, loop drift; the rest are columns.
 - [x] **Run length:** first 90 s after each offset.
+- [x] **Displayed "1"** (asked after slice 1 QA, answered "as suggested"): slice 2 also scores the "1" the UI
+      shows (`downbeatOffset ?? 0`, the fallback in PhaseMeter / waveforms), so a missing "1" counts as the
+      arbitrary beat the DJ actually sees.
 - [x] **Traktor markers:** usually set by hand on the first downbeat kick transient, so ±20 ms is a real
       tolerance. Not always: tracks whose own phase error is a constant outlier are listed in the report
       as "marker suspect", not hidden.
@@ -181,7 +184,7 @@ the same time."
 - Stop: parity green, run completes, reference tracks agree, decoder bias recorded.
 
 ### Slice 2 — full metrics, both offsets, report and delta
-- Visible: grid jumps, loop drift, phase median/p90, hit20/hit70, time to lock, confidence column, the
+- Visible: displayed-"1" share, grid jumps, loop drift, phase median/p90, hit20/hit70, time to lock, confidence column, the
   0:00 run, JSON report, deltas against the previous report.
 - Verification: `npm run verify` + two real runs (second shows zero deltas).
 - Stop: baseline summary line in the commit body.
@@ -199,3 +202,8 @@ the same time."
   share, "1" moves/min, BPM error, phase; verify 6 passed; review 0 HIGH, 1 MEDIUM + 4 LOW fixed. Deviations / open:
   `onPeaks(firstFrame, onsets, written)` (caller resolves the fallback); `score()` takes `opts.decoderOffsetMs`;
   bias measured not calibrated; no-accent synthetic, "marker suspect" list and 0:00 run move to slice 2.
+- 2026-11-05 · Slice 1 QA: tone page never locks (60 BPM click < `BPM_MIN`, pre-existing); "3 Letters" badge /
+  "All We Got" none match the harness. Deviations / open: testing.md row now uses a real track.
+- 2026-11-05 · Slice 2: live-edge scoring, displayed "1", jumps, loop drift, hit20/70, lock time, confidence, 0:00 run,
+  JSON report + delta; verify 6 passed; review 0 HIGH, 1 MEDIUM + 3 LOW fixed. Deviations / open: equal-kicks
+  criterion is an `it.fails` target (detector misses it today); decoder offset still uncalibrated (flag only).

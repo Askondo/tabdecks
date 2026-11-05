@@ -2,7 +2,7 @@
 // Proves the scoring + simulation plumbing; real-track numbers come from `npm run detect:eval`.
 import { describe, expect, it } from 'vitest';
 import { simulate } from '../../tools/detect-eval/simulate';
-import { score } from '../../tools/detect-eval/score';
+import { diff, markerSuspects, score, summarize, type Report, type ReportRow } from '../../tools/detect-eval/score';
 
 const SR = 48000;
 
@@ -82,5 +82,96 @@ describe('detect-eval on a synthetic click track', () => {
     const sc = score(simulate(new Float32Array(SR * 10), SR, { startSample: 0, durationS: 10 }), truth, SR, 0);
     expect(sc.firstLockS).toBeNull();
     expect(sc.oneCorrectShare).toBeNull();
+  });
+
+  it('scores what the UI shows: a missing "1" counts as beat 0 of the grid', () => {
+    const sc = score(snaps, truth, SR, 0);
+    expect(sc.displayedOneShare).toBeGreaterThanOrEqual(sc.oneCorrectShare!);
+    const blind = snaps.map((s) => ({ ...s, downbeatOffset: null }));
+    const b = score(blind, truth, SR, 0);
+    expect(b.oneCorrectShare).toBe(0);
+    expect(b.oneMissingShare).toBe(1);
+    expect(b.displayedOneShare).not.toBeNull(); // still scored: the UI shows *some* "1"
+  });
+
+  it('measures loop drift from integer-rounded BPM, and grid jumps', () => {
+    const rounded = snaps.map((s) => (s.bpm === null ? s : { ...s, bpm: s.bpm + 0.4 }));
+    const sc = score(rounded, truth, SR, 0);
+    // 16 beats at 125.4 vs 125 BPM ≈ 16·(0.47847 − 0.48) s ≈ −24.5 ms (loop too short)
+    expect(sc.loopDrift4Ms!).toBeCloseTo(-24.5, 0);
+    expect(sc.loopDrift8Ms!).toBeCloseTo(2 * sc.loopDrift4Ms!, 5);
+    const steady = score(snaps, truth, SR, 0);
+    expect(steady.loopDrift4Ms).toBe(0);
+    const jumpy = snaps.map((s, i) => (s.anchor === null ? s : { ...s, anchor: s.anchor + (i % 40 < 20 ? 0 : 0.05 * SR) }));
+    expect(score(jumpy, truth, SR, 0).gridJumps).toBeGreaterThan(steady.gridJumps);
+  });
+
+  it('a lasting lock has a lock time; a grid that is wrong at the end has none', () => {
+    const sc = score(snaps, truth, SR, 0);
+    expect(sc.lockS).not.toBeNull();
+    expect(sc.lockS!).toBeLessThan(90);
+    const period = (60 / bpm) * SR;
+    const brokenEnd = snaps.map((s, i) => (i < snaps.length - 10 || s.anchor === null ? s : { ...s, anchor: s.anchor + period / 2 }));
+    expect(score(brokenEnd, truth, SR, 0).lockS).toBeNull();
+  });
+
+  // Equal kicks on every beat, but with 8-bar loud/quiet halves: real techno has phrase structure and
+  // no accented "1" — exactly where QA saw the wrong "1".
+  const flatSnaps = simulate(clickTrack(bpm, 100, 0.5, 1, true), SR, { startSample: 0, durationS: 90 });
+
+  it('equal kicks: the pipeline locks on the beat (precondition for the target below)', () => {
+    const sc = score(flatSnaps, truth, SR, 0);
+    expect(sc.bpmErr).toBe(0);
+    expect(sc.hit70!).toBeGreaterThan(0.9);
+  });
+
+  // TARGET for the "better detection" plan, failing today (baseline 2026-11-05: wrong "1" in ~52 % of
+  // snapshots at confidence 1.0). When detection is fixed this starts passing and vitest reports the
+  // `it.fails` as an error: then turn it into a plain `it`.
+  it.fails('equal kicks: no confident wrong "1"', () => {
+    const sc = score(flatSnaps, truth, SR, 0);
+    const wrongShare = sc.wrongBeat.reduce((a, b) => a + b, 0) / flatSnaps.length;
+    expect(wrongShare > 0.1 && (sc.confWhenWrong ?? 0) > 0.5).toBe(false);
+  });
+});
+
+describe('detect-eval reports', () => {
+  const s = (displayed: number, phaseMedMs: number, spread: number) =>
+    ({ ...score([], { bpm: 120, downbeatMs: 0 }, SR, 0), firstLockS: 1, bpmErr: 0, displayedOneShare: displayed, oneCorrectShare: displayed,
+       oneMissingShare: 0, phaseMedMs, phaseSpreadMs: spread, hit20: 1, hit70: 1, lockS: 5 });
+  const rows: ReportRow[] = [
+    { file: 'a.mp3', offset: 0.3, startS: 10, score: s(0.5, -30, 5) },
+    { file: 'b.mp3', offset: 0.3, startS: 10, score: s(1, -32, 5) },
+    { file: 'c.mp3', offset: 0.3, startS: 10, score: s(0, 40, 4) }, // steady and 70 ms off the bias
+    { file: 'd.mp3', offset: 0.3, startS: 0, score: null, skipped: 'file missing' },
+  ];
+  const report = (r: ReportRow[]): Report => ({
+    createdAt: 'x', commit: 'y', settings: { sampleRate: SR, seconds: 90, offsets: [0.3], tolMs: 70, decoderOffsetMs: 0 },
+    rows: r, summary: { '0.3': summarize(r) },
+  });
+
+  it('summarizes scored tracks only and takes the median phase as the bias', () => {
+    const sum = summarize(rows);
+    expect(sum.tracks).toBe(3);
+    expect(sum.displayedOne).toBeCloseTo(0.5, 9);
+    // A never-locked track counts as 0 in the headline share (it must not raise the mean).
+    const never = { ...score([], { bpm: 120, downbeatMs: 0 }, SR, 0) };
+    expect(summarize([...rows, { file: 'e.mp3', offset: 0.3, startS: 0, score: never }]).displayedOne).toBeCloseTo(1.5 / 4, 9);
+    expect(sum.phaseBiasMs).toBe(-30);
+  });
+
+  it('lists a steady far-off track as marker suspect', () => {
+    expect(markerSuspects(rows, -30)).toEqual(['c.mp3 @ 0.3']);
+  });
+
+  it('diffs two reports: zero for identical runs, the change otherwise', () => {
+    const a = report(rows);
+    const same = diff(a, report(rows));
+    expect(Object.values(same.summary['0.3']!).every((v) => v === 0)).toBe(true);
+    expect(same.tracks).toEqual([]);
+    const better = rows.map((r) => (r.file === 'a.mp3' ? { ...r, score: s(0.9, -30, 5) } : r));
+    const d = diff(a, report(better));
+    expect(d.summary['0.3']!.displayedOne!).toBeCloseTo(0.4 / 3, 9);
+    expect(d.tracks).toEqual([{ key: 'a.mp3 @ 0.3', displayedOne: expect.closeTo(0.4, 9) }]);
   });
 });

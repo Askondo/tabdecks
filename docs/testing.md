@@ -52,7 +52,7 @@ The jump is no precise soemtimes glitches, it doesn't feel "tight"
 Sometimes seamless but never really on the right grid, as again the downbeat is shifting and not properly set.
 - [-] SYNC deck B to A → audible beatmatch lock; SYNC button glows "locked"; PHASE one-shot snaps alignment. 
 no it doesn't align
-- [ ] Detection unchanged after the DetectionDriver extraction: tone page on deck A locks to the same BPM in the same time as before; "1" / phrase readout still appears on a real tab after ~1 min.
+- [x] Detection unchanged after the DetectionDriver extraction: a real track (e.g. `test-data/tracks/…All We Got.mp3` opened as a tab) locks to the BPM `npm run detect:eval -- --files "All We Got"` reports; the phrase badge ("16b") / SyncScope "↓bar" appears only where the harness reports a "1". (The tone page never locks: its click is 60 BPM, below `BPM_MIN`.) 2026-11-05: matches the harness — "3 Letters" shows a phrase badge (8b), "All We Got" none.
 - [ ] Ableton Link: `npm run link:install`, reload extension, enable LINK → peers/BPM show; open Ableton Live (or LinkHut) on the same machine → tempo follows both directions; "USE AS MASTER" slaves both decks to Live's grid; quantized launch lands on Live's bar.
 - [ ] Routing: OUT → speakers, CUE → headphones; PFL (🎧) deck B → B audible only in headphones (pre-fader, independent of crossfader).
 - [ ] Key-lock: timeshift a deck, KEY on, varispeed ±8% → pitch stays constant by ear/spectrum; KEY off → pitch follows speed (vinyl). Setting persists across reload (config pane / per-deck KEY).
