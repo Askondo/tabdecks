@@ -107,7 +107,7 @@ Template:
   `.claude/settings.json` and deleting `.caveman.json`. Never install the `npx` CLI without a new ADR.
 
 ## ADR-009 — Detection stays ML-free in the product; learned models only as offline benchmark references
-- Status / date: Proposed (agent, from the 2026-11-05 architecture review; owner agreed "as suggested") · 2026-11-05
+- Status / date: Accepted by the human 2026-11-05 (proposed: agent, from the 2026-11-05 architecture review) · 2026-11-05
 - Context: the outside review (`docs/research/2026-11-05-architecture-review.md` §C) recommends replacing the
   blanket "no ML" stance with "ML must win a benchmark". Published causal models still miss many downbeats, and
   shipping a model raises CPU, size and licence questions (madmom models are non-commercial; Beat This! is MIT).

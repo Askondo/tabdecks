@@ -456,6 +456,6 @@ These are proposed next steps, not work performed in this review.
 - **Already true in our docs:** the Chrome 116 streamId-across-documents behaviour (`docs/api/tabcapture.md`);
   ADR-002 rejected the offscreen document for its own reasons (UI reach, extra permission), so D2 stays.
 - **Decisions taken by the owner ("as suggested"):** product stays ML-free; learned models may be used only as
-  offline benchmark references (ADR-009, Proposed). Link Audio companion parked as an idea
+  offline benchmark references (ADR-009, Accepted). Link Audio companion parked as an idea
   (`docs/ideas/link-audio-companion.md`); contact Ableton about licence terms now. Backlog: key-lock library
   evaluation, end-to-end latency measurement, real-browser tests (feasibility doubtful), held-out track split.
