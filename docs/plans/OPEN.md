@@ -16,7 +16,8 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Waiting on you
 
-- Accept or reject the Proposed ADRs from the workflow transfer: ADR-004 (tracking), ADR-007 (search tooling), ADR-008 (caveman voice)
+- Architecture review: send [the research brief](../research/2026-11-05-architecture-review-brief.md) out; its answers may
+  reopen ADR-001/002/006 (Link Audio needs native code)
 
 ## Eight-week review
 

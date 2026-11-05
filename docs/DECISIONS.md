@@ -49,7 +49,7 @@ Template:
 - Consequences: any permission change is Critical tier (WORKFLOW §4). `tools/boundaries.ts` checks the list.
 
 ## ADR-004 — Work tracking: now, backlog, ideas (carried over from Graveworks)
-- Status / date: Proposed (agent, workflow transfer) · 2026-11-05
+- Status / date: Accepted by the human 2026-11-05 (proposed: agent, workflow transfer) · 2026-11-05
 - Context: TabDecks tracked work in session notes (`.claude/memory/sessions/`) and per-session plan files under
   `~/.claude/plans/`, outside the repo. Follow-ups were scattered across notes and never swept.
 - Decision: three homes, each item in exactly one. **Now** (`docs/plans/OPEN.md`): active plans with their next
@@ -82,7 +82,7 @@ Template:
   Install is `npm run link:install`.
 
 ## ADR-007 — Agent search tooling: code-context (compact), code-index with ripgrep, local Ollama
-- Status / date: Proposed (agent, workflow transfer; measured and accepted in Graveworks ADR-012) · 2026-11-05
+- Status / date: Accepted by the human 2026-11-05 (proposed: agent, workflow transfer; measured and accepted in Graveworks ADR-012) · 2026-11-05
 - Context: agents spend tokens on search and reading. Two user-wide MCP servers exist: `code-context` (semantic
   search over a git repo with Ollama embeddings, a locally patched build with a `compact` mode) and `code-index`
   (text and symbol search).
@@ -93,7 +93,7 @@ Template:
   If Ollama or the server is unavailable, agents fall back to Grep/Read; nothing in `npm run verify` depends on them.
 
 ## ADR-008 — Terse agent voice: the caveman plugin, except where the human learns or decides
-- Status / date: Proposed (agent, workflow transfer; accepted in Graveworks ADR-019) · 2026-11-05
+- Status / date: Accepted by the human 2026-11-05 (proposed: agent, workflow transfer; accepted in Graveworks ADR-019) · 2026-11-05
 - Context: agent replies spend output tokens on filler, but the human owns design and system logic and learns
   from the text they approve.
 - Decision: the `caveman` Claude Code plugin is enabled at project scope (`.claude/settings.json`) and
