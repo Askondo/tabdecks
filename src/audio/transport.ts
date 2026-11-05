@@ -1,8 +1,7 @@
 // Main-thread control surface for the transport worklet.
 import { BeatGrid } from './beatgrid';
-import { ONSET_HOP } from '@/dsp/onset-detect';
-import { detectPhrase } from '@/dsp/phrase';
-import { TempoInducer, type TempoEstimate } from '@/dsp/tempo-induction';
+import { DetectionDriver } from './detection-driver';
+import type { TempoEstimate } from '@/dsp/tempo-induction';
 import type { ScheduleDomain, ScheduledAction, TransportStatus } from '@/dsp/transport-dsp';
 
 export const TRANSPORT_WORKLET_URL = '/transport-worklet.js';
@@ -107,9 +106,6 @@ export class BandStore {
   }
 }
 
-/** Run tempo estimation roughly once per second (every Nth status message). */
-const ESTIMATE_EVERY_N_STATUS = 20;
-
 /** One raw tempo-detection sample, for the SyncScope detection trace. Surfaces
  *  the inducer's estimate *before* the grid's lock/freeze policy applies, so we
  *  can see when detection disagrees with the frozen grid or wavers (octave). */
@@ -143,11 +139,8 @@ export class DeckTransport {
   /** Fires whenever the tempo inducer produces an estimate (raw, pre-grid). */
   onEstimate: ((diag: GridDiag) => void) | null = null;
 
-  private readonly inducer: TempoInducer;
-  private statusCount = 0;
+  private readonly driver: DetectionDriver;
   private statusCtxTime = 0;
-  /** After a rhythmical gap, estimate every peaks message until re-locked. */
-  private reacquire = false;
   private readonly sampleRate: number;
 
 
@@ -156,7 +149,7 @@ export class DeckTransport {
     this.peaks = new PeakStore(HISTORY_SECONDS * ctx.sampleRate);
     this.bands = new BandStore(HISTORY_SECONDS * ctx.sampleRate);
     this.grid = new BeatGrid(ctx.sampleRate);
-    this.inducer = new TempoInducer(ctx.sampleRate / ONSET_HOP);
+    this.driver = new DetectionDriver(ctx.sampleRate, this.grid, this.bands, (est) => this.emitEstimate(est));
     this.node = new AudioWorkletNode(ctx, TRANSPORT_PROCESSOR, {
       numberOfInputs: 1,
       numberOfOutputs: 1,
@@ -183,37 +176,12 @@ export class DeckTransport {
       } else if (data.type === 'status') {
         this.status = data.status;
         this.statusCtxTime = data.ctxTime;
-        if (++this.statusCount % ESTIMATE_EVERY_N_STATUS === 0) {
-          const est = this.inducer.estimate();
-          if (est) {
-            this.grid.updateFromDetection(est, data.status.written);
-            this.emitEstimate(est);
-          }
-        }
-        // Phrase/downbeat ~ every 2 s (cheap; reads the per-beat band energy).
-        if (this.statusCount % (ESTIMATE_EVERY_N_STATUS * 2) === 0) {
-          this.updatePhrase(data.status.written);
-        }
+        this.driver.onStatus(data.status.written);
         this.onStatus?.(data.status);
       } else if (data.type === 'peaks') {
         this.peaks.set(data.firstBucket, data.values);
         this.bands.set(data.onsetsFirstFrame, data.bandLow, data.bandMid, data.bandHigh);
-        if (data.onsets.length) {
-          this.inducer.addFrames(data.onsets, data.onsetsFirstFrame);
-          // Fast re-lock after a drop/breakdown: estimate every peaks burst
-          // (~85 ms) instead of the ~1 Hz status cadence until the grid re-locks.
-          if (this.inducer.consumeGapEnded()) this.reacquire = true;
-          if (this.reacquire) {
-            const est = this.inducer.estimate();
-            if (est) {
-              this.emitEstimate(est);
-              if (est.confidence >= 0.25) {
-                this.grid.updateFromDetection(est, this.status?.written ?? data.firstBucket * PEAK_BUCKET);
-                this.reacquire = false;
-              }
-            }
-          }
-        }
+        this.driver.onPeaks(data.onsetsFirstFrame, data.onsets, this.status?.written ?? data.firstBucket * PEAK_BUCKET);
       }
     };
   }
@@ -255,7 +223,7 @@ export class DeckTransport {
    * SyncEngine coasts through these so the loop doesn't chase a vanished beat.
    */
   inGapNow(): boolean {
-    if (this.inducer.inRhythmicalGap) return true;
+    if (this.driver.inRhythmicalGap) return true;
     const s = this.status;
     if (!s || s.mode === 'live') return false;
     const sr = this.sampleRate;
@@ -279,27 +247,6 @@ export class DeckTransport {
       anchorFrame: est.anchorFrame,
       downbeatOffset: this.grid.state.downbeatOffset,
     });
-  }
-
-  /** Sample low-band energy per beat over the recent track and detect the
-   *  phrase length + downbeat; stored on the grid for display / phrase quantize. */
-  private updatePhrase(written: number): void {
-    const g = this.grid.state;
-    if (g.bpm === null || g.anchor === null) return;
-    const beatSamples = (60 / g.bpm) * this.sampleRate;
-    const lastBeat = this.grid.beatIndexAt(written);
-    if (lastBeat === null) return;
-    const last = Math.floor(lastBeat);
-    const first = Math.max(0, last - 256); // up to 64 bars of context
-    const energies: number[] = [];
-    for (let b = first; b <= last; b++) {
-      const pos = this.grid.sampleAtBeat(b);
-      if (pos === null) continue;
-      energies.push(this.bands.between(pos, pos + beatSamples).low);
-    }
-    if (energies.length < 16) return;
-    const r = detectPhrase(energies);
-    if (r && r.confidence > 0.1) this.grid.setPhrase(r.downbeatOffset, r.phraseBars);
   }
 
   seekBehind(seconds: number): void {

@@ -32,6 +32,8 @@ run `/feature` first; no tag = Low tier, just do it.
 
 ## test-gap
 
+- `test/dsp/tempo.test.ts` "low confidence on aperiodic input" is flaky: unseeded `Math.random` noise sometimes scores
+  0.186 ≥ 0.15 (seen 2026-11-05). Seed it, then decide if 0.15 is the right bar · Low
 - Link and routing/key-lock QA rows not run on 2026-11-05 (bridge not installed) · Low · [QA](../testing.md) §3b
 - Capture, latency and stability drills are manual only (`docs/testing.md` §1–3); record each run's result there · Low
 

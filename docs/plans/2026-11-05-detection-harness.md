@@ -2,7 +2,7 @@
 
 - **Tier:** Moderate (why: a tools script plus a pure refactor inside `src/audio/transport.ts`; no
   runtime message, worklet port message, settings field, topology or permission change)
-- **Status:** approved
+- **Status:** slice 1 done
 - **Serves:** vision §Target Users 1 (live DJs); USP "Ableton Link tempo sync" (sync, loops and bar-align
   stand on the detected grid and its "1")
 - **OPEN.md entry:** yes
@@ -195,3 +195,7 @@ the same time."
   Deviations / open: L1 approval questions.
 - 2026-11-05 · Brief approved ("as suggested"; markers usually on the first kick transient). No
   /verify-plan (no message, port or settings change). Deviations / open: sample rate confirmed in slice 1 QA.
+- 2026-11-05 · Slice 1: `DetectionDriver` extracted (parity test), `npm run detect:eval` prints per-track "1"
+  share, "1" moves/min, BPM error, phase; verify 6 passed; review 0 HIGH, 1 MEDIUM + 4 LOW fixed. Deviations / open:
+  `onPeaks(firstFrame, onsets, written)` (caller resolves the fallback); `score()` takes `opts.decoderOffsetMs`;
+  bias measured not calibrated; no-accent synthetic, "marker suspect" list and 0:00 run move to slice 2.

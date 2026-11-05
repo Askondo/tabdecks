@@ -61,3 +61,14 @@ changes go through `src/audio/ramps.ts`:
 
 AudioWorklets run inside `OfflineAudioContext` — render tests (vitest browser mode) can
 verify EQ kill depth, echo impulse spacing, and transport behavior deterministically.
+
+## Offline decode in Node (`tools/detect-eval`)
+
+- `new OfflineAudioContext(2, 1, sampleRate).decodeAudioData(arrayBuffer)` from `node-web-audio-api` decodes
+  mp3 and resamples to the context rate (verified on the `test-data/` tracks). Mono mix = (L+R)/2, as the
+  transport worklet does. The decoder may differ from Traktor's by a constant start offset (mp3 encoder
+  padding); the harness reports the mean signed phase error so a constant bias can be calibrated.
+- Measured 2026-11-05 (31 tracks, 48 kHz, offset 0.3): mean of per-track median phase errors −27 ms; on a
+  synthetic click track the detector itself reads ≈ +7 ms. Not calibrated yet (`decoderOffsetMs` = 0): the
+  remaining ≈ −34 ms may be mp3 padding or Traktor's marker convention.
+

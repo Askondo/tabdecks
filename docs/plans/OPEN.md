@@ -7,7 +7,7 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Active
 
-- [Offline detection test harness](2026-11-05-detection-harness.md) · Moderate · approved, next: slice 1
+- [Offline detection test harness](2026-11-05-detection-harness.md) · Moderate · slice 1 done, next: slice 2
 
 ## Next up
 

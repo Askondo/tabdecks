@@ -52,6 +52,7 @@ The jump is no precise soemtimes glitches, it doesn't feel "tight"
 Sometimes seamless but never really on the right grid, as again the downbeat is shifting and not properly set.
 - [-] SYNC deck B to A → audible beatmatch lock; SYNC button glows "locked"; PHASE one-shot snaps alignment. 
 no it doesn't align
+- [ ] Detection unchanged after the DetectionDriver extraction: tone page on deck A locks to the same BPM in the same time as before; "1" / phrase readout still appears on a real tab after ~1 min.
 - [ ] Ableton Link: `npm run link:install`, reload extension, enable LINK → peers/BPM show; open Ableton Live (or LinkHut) on the same machine → tempo follows both directions; "USE AS MASTER" slaves both decks to Live's grid; quantized launch lands on Live's bar.
 - [ ] Routing: OUT → speakers, CUE → headphones; PFL (🎧) deck B → B audible only in headphones (pre-fader, independent of crossfader).
 - [ ] Key-lock: timeshift a deck, KEY on, varispeed ±8% → pitch stays constant by ear/spectrum; KEY off → pitch follows speed (vinyl). Setting persists across reload (config pane / per-deck KEY).
