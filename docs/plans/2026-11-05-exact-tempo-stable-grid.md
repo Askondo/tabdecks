@@ -34,7 +34,7 @@ holds still: loops don't drift and SYNC stays locked."
 - No new gesture or shortcut. The bar "1" is untouched here (Plan B).
 
 **Success signal:** `npm run detect:eval`, measured 32 bars after load, @0:00 and @30 %, stated as "met on
-at least N tracks". Tuned on today's 31 tracks; when the ~100-track set with a frozen 70 / 30 split lands,
+at least N tracks". Tuned on today's 31 tracks; when the ~30 extra held-out tracks land (before slice 3),
 the closing numbers are taken on the held-out 30.
 
 | Metric | Baseline | Target |
@@ -75,7 +75,8 @@ not be right); prepare-then-play; page control; any learned model.
   coverage within 32 bars ≥ 70 % @0:00 / ≥ 50 % @30 %, revisited once the reference column exists.
 - [x] Before a "1" is committed, SYNC PHASE / quantize / loops align to the beat only; a commit while synced or
   looping applies at the next bar (Plan B).
-- [x] Test set: owner marks ~100 tracks (Traktor marker on the 1), frozen 70 / 30 stratified split; A starts on the 31.
+- [x] Test set: today's 31 tracks are the dev set; the owner adds ~30 varied held-out tracks (Traktor marker on the 1)
+  before slice 3, never tuned on (changed 2026-11-05 from ~100 / 70-30: 30 held-out is enough for the big effects here).
 - [x] −37 ms bias: fix-track first (decoder offset + live capture via `tools/testpage/tone.html`, recorded in
   `docs/api/webaudio_notes.md`); hit20 targets set after it.
 - [x] Display: muted vs full-colour "1" and dim/whole → two-decimal BPM, no separate confidence dot.
@@ -418,3 +419,4 @@ superseded note, a `docs/systems/beat-grid.md` card (via `/handoff`).
 - 2026-11-05 · /verify-plan round 3 (targeted, opus): 1 issue (0 HIGH, 1 slice-resolvable), ~24k tokens, total ~121k / budget 300k.
   Round-2 HIGH fixed. Applied: everLocked reset list corrected, remaining bpmLocked readers named in slice 1.
 - 2026-11-05 · verified by plan-reviewer. Deviations / open: none.
+- 2026-11-05 · Owner: test set = 31 dev + ~30 varied held-out tracks before slice 3 (was ~100, 70/30). Deviations / open: none.

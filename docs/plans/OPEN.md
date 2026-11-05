@@ -15,7 +15,8 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Waiting on you
 
-- Mark ~100 test tracks in Traktor (marker on the 1) for the frozen 70 / 30 split; Plan B is judged on it
+- Mark ~30 extra held-out tracks in Traktor (marker on the 1; varied: other sub-genres, long intros, a few from
+  YouTube) before Plan A slice 3; never tuned on
 - Email Ableton (`link-devs@ableton.com`) about Link Audio licence terms ([06](../Business/06_open_questions.md) Legal)
 
 ## Eight-week review
