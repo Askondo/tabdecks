@@ -12,16 +12,34 @@ run `/feature` first; no tag = Low tier, just do it.
   needs plan · [notes](done/2026-06-13-sync-waveforms-drops.md)
 - WAV export of the recorded song (history ring holds 600 s) · Moderate · needs plan · [notes](done/2026-06-13-sync-waveforms-drops.md)
 - Audio file drag-and-drop with offline BPM pre-analysis · Moderate · needs plan · [notes](done/2026-06-13-ui-mirror-sync-accuracy.md)
+- Offline detection test harness: decode `test-data/` tracks in Node, run `src/dsp` detectors, score BPM error, beat and
+  downbeat hit rate, time-to-correct vs Traktor grids · Moderate · needs plan · [direction](../ideas/detection-first.md)
+- Better detection, no ML: exact BPM by repetition, track-start cue, structure votes for the 1, confidence · High · needs
+  plan · after the harness · [direction](../ideas/detection-first.md)
+- Prepare-then-play flow: analysis lead-in, Cue to bar 1, lag indicator, tap-1 fallback · High · needs plan · after
+  better detection · [parked plan](2026-11-05-guided-downbeat.md) · [direction](../ideas/detection-first.md)
+- Page control (seek/play the source tab, e.g. YouTube) · Critical · parked: only if harness/QA shows clear gain; needs
+  host permission + ADR
 - Spin-up brake release mode · Low · parked: deferred by design until a DJ asks · [notes](done/2026-06-13.md)
 - Link Audio daemon · High · parked: only if the Link Audio spike returns GO · [spike](../Business/05_link_audio_device.md)
 
 ## bug
 
+- Closed/re-assigned tab: deck shows "Disconnected" only in the subtitle; re-capture fails with "Cannot capture a tab
+  with an active stream" · Low · [QA](../testing.md) §3
+- Quantize ON: STUTTER flickers before the downbeat, armed colour shows only briefly on the playhead · Low · [QA](../testing.md) §3b
+- Quantized waveform-click jump not tight, sometimes glitches · Low · [QA](../testing.md) §3b
+- SYNC PHASE doesn't align, LOOP off-grid, phase meter jumps: downbeat-driven; re-test after better detection ·
+  revisit trigger: detection plan done · [QA](../testing.md) §3b
+
 ## test-gap
 
+- Link and routing/key-lock QA rows not run on 2026-11-05 (bridge not installed) · Low · [QA](../testing.md) §3b
 - Capture, latency and stability drills are manual only (`docs/testing.md` §1–3); record each run's result there · Low
 
 ## perf
+
+- TabDecks adds ~56 ms vs direct tab (146 vs 90 ms, 240 fps); mixer ctx is 10+64 ms, so ~45 ms is capture + transport: attribute and cut · Moderate · needs plan
 
 ## tooling
 

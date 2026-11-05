@@ -1,6 +1,6 @@
 # Now — what's active and next
 
-**Updated 2026-11-05 (workflow carried over from Graveworks).** Only active plans, the one proposed
+**Updated 2026-11-05 (QA pass; detection-first order).** Only active plans, the one proposed
 next item and decisions waiting on you; one line per item (at most 2), links for the rest. Accepted
 work that isn't now is in [BACKLOG.md](BACKLOG.md), ideas are in [`docs/ideas/`](../ideas/). Done items
 leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here. Size cap: WORKFLOW §4.
@@ -11,12 +11,12 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Next up
 
-- Manual QA pass of `docs/testing.md` (capture, sync, Link, routing): owed since the 2026-06-13 sessions; every later change builds on it
+- Offline detection test harness ([BACKLOG](BACKLOG.md) feature): QA showed most sync/loop failures trace to the
+  downbeat; better detection needs a measurable baseline on `test-data/` first. Start with `/feature`
 
 ## Waiting on you
 
 - Accept or reject the Proposed ADRs from the workflow transfer: ADR-004 (tracking), ADR-007 (search tooling), ADR-008 (caveman voice)
-- Spotify/Widevine capture: test and record the result ([testing](../testing.md) §4, [open questions](../Business/06_open_questions.md))
 
 ## Eight-week review
 

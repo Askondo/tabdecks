@@ -158,6 +158,7 @@ this way.
 ## Bar loops (`TransportDsp.setLoop`)
 
 - Grid-aligned absolute `[start, end)`; engine computes them from the current bar downbeat
-  × N bars (1/2/4/8). Wrap subtracts the region length (phase-preserving by construction);
+  × N bars (1/2/4/8). [STALE 2026-11-05: `engine.setBarLoop` counts bars from the grid anchor
+  (`floor(beat/4)*4`), ignoring `downbeatOffset`, so loops can start mid-bar.] Wrap subtracts the region length (phase-preserving by construction);
   the wrap passes through the standard discontinuity fade. `clearLoop` continues in place;
   `jumpLive` clears the loop (a loop can't follow the live edge).

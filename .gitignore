@@ -33,3 +33,6 @@ Thumbs.db
 
 # Debug scratch (scope screenshots, captures)
 debug.png
+
+# Local test audio + Traktor ground truth (copyrighted, never commit)
+test-data/
