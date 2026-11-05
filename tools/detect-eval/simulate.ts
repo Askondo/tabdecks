@@ -1,5 +1,9 @@
 // Feeds PCM through the same pipeline the mixer runs: OnsetDetector (as the transport worklet does,
 // 128-sample blocks, peak-bucket-aligned posts) → DetectionDriver → BeatGrid. Returns the grid over time.
+//
+// The worklet side is `workletMessages`: the stream of `peaks` / `status` port messages for a PCM. The
+// harness applies them the way DeckTransport's port handler does, and test/unit/detection-driver.test.ts
+// feeds the very same stream to a real DeckTransport to prove the two produce identical grids.
 import { BeatGrid } from '../../src/audio/beatgrid';
 import { DetectionDriver } from '../../src/audio/detection-driver';
 import { BandStore } from '../../src/audio/transport';
@@ -17,6 +21,8 @@ export interface GridSnapshot {
   anchor: number | null;
   downbeatOffset: number | null;
   confidence: number;
+  /** Auto tempo state at this moment: 'locked' once the exact tempo is found. */
+  tempoLock: 'searching' | 'locked';
 }
 
 export interface SimOptions {
@@ -25,18 +31,32 @@ export interface SimOptions {
   durationS: number;
 }
 
-export function simulate(pcm: Float32Array, sampleRate: number, opts: SimOptions): GridSnapshot[] {
+export interface WorkletPeaksMessage {
+  type: 'peaks';
+  firstBucket: number;
+  values: Float32Array;
+  onsetsFirstFrame: number;
+  onsets: Float32Array;
+  bandLow: Float32Array;
+  bandMid: Float32Array;
+  bandHigh: Float32Array;
+}
+
+export interface WorkletStatusMessage {
+  type: 'status';
+  status: { written: number };
+  ctxTime: number;
+}
+
+export type WorkletMessage = WorkletPeaksMessage | WorkletStatusMessage;
+
+/** The port messages the transport worklet would post while capturing `pcm` from `opts.startSample`. */
+export function* workletMessages(pcm: Float32Array, sampleRate: number, opts: SimOptions): Generator<WorkletMessage> {
   const end = Math.min(pcm.length, opts.startSample + Math.round(opts.durationS * sampleRate));
   const total = Math.max(0, end - opts.startSample);
-  const grid = new BeatGrid(sampleRate);
-  const bands = new BandStore(total + 4 * ONSET_HOP);
-  const driver = new DetectionDriver(sampleRate, grid, bands);
   const onset = new OnsetDetector(sampleRate);
 
-  const snaps: GridSnapshot[] = [];
   let written = 0;
-  let status = 0; // latest status.written, like DeckTransport.status
-  let seenStatus = false;
   let sinceStatus = 0;
   let bucketFill = 0;
   let pendingBuckets = 0;
@@ -48,11 +68,18 @@ export function simulate(pcm: Float32Array, sampleRate: number, opts: SimOptions
   let pMid: number[] = [];
   let pHigh: number[] = [];
 
-  const flush = (): void => {
-    if (!pendingBuckets) return;
-    const o = Float32Array.from(pOnsets);
-    bands.set(pendingFirstOnset, Float32Array.from(pLow), Float32Array.from(pMid), Float32Array.from(pHigh));
-    driver.onPeaks(pendingFirstOnset, o, seenStatus ? status : firstBucket * ONSET_HOP);
+  const flush = (): WorkletPeaksMessage | null => {
+    if (!pendingBuckets) return null;
+    const msg: WorkletPeaksMessage = {
+      type: 'peaks',
+      firstBucket,
+      values: new Float32Array(pendingBuckets),
+      onsetsFirstFrame: pendingFirstOnset,
+      onsets: Float32Array.from(pOnsets),
+      bandLow: Float32Array.from(pLow),
+      bandMid: Float32Array.from(pMid),
+      bandHigh: Float32Array.from(pHigh),
+    };
     pendingBuckets = 0;
     firstBucket = -1;
     pendingFirstOnset = -1;
@@ -60,6 +87,7 @@ export function simulate(pcm: Float32Array, sampleRate: number, opts: SimOptions
     pLow = [];
     pMid = [];
     pHigh = [];
+    return msg;
   };
 
   const block = new Float32Array(BLOCK);
@@ -71,7 +99,10 @@ export function simulate(pcm: Float32Array, sampleRate: number, opts: SimOptions
       if (++bucketFill === ONSET_HOP) {
         if (firstBucket < 0) firstBucket = Math.floor((written - 1) / ONSET_HOP);
         bucketFill = 0;
-        if (++pendingBuckets >= PEAKS_PER_POST) flush();
+        if (++pendingBuckets >= PEAKS_PER_POST) {
+          const m = flush();
+          if (m) yield m;
+        }
       }
     }
     onset.process(block, BLOCK);
@@ -90,12 +121,55 @@ export function simulate(pcm: Float32Array, sampleRate: number, opts: SimOptions
     sinceStatus += BLOCK;
     if (sinceStatus >= STATUS_INTERVAL) {
       sinceStatus = 0;
-      status = written;
-      seenStatus = true;
-      driver.onStatus(written);
-      const g = grid.state;
-      snaps.push({ atSample: written, bpm: g.bpm, anchor: g.anchor, downbeatOffset: g.downbeatOffset, confidence: g.confidence });
+      yield { type: 'status', status: { written }, ctxTime: written / sampleRate };
     }
   }
-  return snaps;
+}
+
+export interface SimResult {
+  snaps: GridSnapshot[];
+  /** Wall-clock ms spent inside the detection driver (onPeaks + onStatus), and the audio it covered. */
+  detectMs: number;
+  audioS: number;
+}
+
+export function simulateRun(pcm: Float32Array, sampleRate: number, opts: SimOptions): SimResult {
+  const end = Math.min(pcm.length, opts.startSample + Math.round(opts.durationS * sampleRate));
+  const total = Math.max(0, end - opts.startSample);
+  const grid = new BeatGrid(sampleRate);
+  const bands = new BandStore(total + 4 * ONSET_HOP);
+  const driver = new DetectionDriver(sampleRate, grid, bands);
+
+  const snaps: GridSnapshot[] = [];
+  let status = 0; // latest status.written, like DeckTransport.status
+  let seenStatus = false;
+  let detectMs = 0;
+  for (const m of workletMessages(pcm, sampleRate, opts)) {
+    if (m.type === 'peaks') {
+      bands.set(m.onsetsFirstFrame, m.bandLow, m.bandMid, m.bandHigh);
+      const t = performance.now();
+      driver.onPeaks(m.onsetsFirstFrame, m.onsets, seenStatus ? status : m.firstBucket * ONSET_HOP);
+      detectMs += performance.now() - t;
+    } else {
+      status = m.status.written;
+      seenStatus = true;
+      const t = performance.now();
+      driver.onStatus(status);
+      detectMs += performance.now() - t;
+      const g = grid.state;
+      snaps.push({
+        atSample: status,
+        bpm: g.bpm,
+        anchor: g.anchor,
+        downbeatOffset: g.downbeatOffset,
+        confidence: g.confidence,
+        tempoLock: g.tempoLock,
+      });
+    }
+  }
+  return { snaps, detectMs, audioS: total / sampleRate };
+}
+
+export function simulate(pcm: Float32Array, sampleRate: number, opts: SimOptions): GridSnapshot[] {
+  return simulateRun(pcm, sampleRate, opts).snaps;
 }

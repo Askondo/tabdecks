@@ -5,6 +5,7 @@ import {
   phaseError,
   phaseOf,
   phaseSnapOffset,
+  phaseSnapRatio,
   pllStep,
   type GridSnapshot,
   type PllConfig,
@@ -309,5 +310,17 @@ describe('disturbance robustness (real-world effects the basic sim misses)', () 
     const tail = errors.slice(-100);
     const tailMax = Math.max(...tail.map(Math.abs));
     expect(tailMax).toBeLessThan(0.08);
+  });
+});
+
+describe('phaseSnapRatio', () => {
+  it('engine phaseSnap: exact ratio — master / deck BPM, unrounded', () => {
+    expect(phaseSnapRatio(127.53, 126.9)).toBeCloseTo(127.53 / 126.9, 12);
+    expect(phaseSnapRatio(127.53, 126.9)).not.toBeCloseTo(128 / 127, 4); // the old rounded ratio
+  });
+
+  it('is limited to the varispeed range', () => {
+    expect(phaseSnapRatio(200, 90)).toBe(2);
+    expect(phaseSnapRatio(70, 180)).toBe(0.5);
   });
 });

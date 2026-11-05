@@ -22,6 +22,9 @@ class MockDeck {
   rate = 1; // applied playback rate (what setRate last set)
   syncHeld = false; // set by SyncEngine via grid.setSyncHold()
   downbeat: number | null = null; // detected beat-of-bar of the "1"
+  confidence = 1;
+  everLocked = true;
+  tempoLock: 'searching' | 'locked' = 'locked';
   private snapPos = 0;
   private snapCtxTime = 0;
   constructor(bpm: number, startPos: number, private extrapolate: boolean) {
@@ -44,11 +47,13 @@ class MockDeck {
       state: {
         bpm: this.bpm,
         anchor: this.anchor,
-        confidence: 1,
+        confidence: this.confidence,
         source: 'auto' as const,
         phraseBars: null,
         downbeatOffset: this.downbeat,
-        bpmLocked: true,
+        tempoLock: this.tempoLock,
+        everLocked: this.everLocked,
+        userOffsetSamples: 0,
       },
       // SyncEngine calls this on (dis)engage / master change.
       setSyncHold: (on: boolean) => {
@@ -259,5 +264,35 @@ describe('SyncEngine phase-snap (bar vs beat alignment)', () => {
     const target = rig(2.3, false);
     expect(target).not.toBeNull();
     expect(Math.abs(target! - 2 * PERIOD)).toBeLessThan(1);
+  });
+});
+
+describe('SyncEngine trust gate (everLocked, not tempoLock)', () => {
+  function dip(everLocked: boolean) {
+    const master = new MockDeck(120, 0, true);
+    const slave = new MockDeck(120, 0, true);
+    slave.confidence = 0.1; // a confidence dip on the synced deck
+    slave.tempoLock = 'searching'; // tempo not yet exact
+    slave.everLocked = everLocked;
+    const transports = { A: master, B: slave } as unknown as Record<DeckId, DeckTransport>;
+    const engine = new SyncEngine(SR, transports);
+    engine.setMaster('A');
+    engine.setEngaged('B', true);
+    slave.rate = 1.05; // the PLL's current rate (after engaging, which starts from 1×)
+    master.snapshotAged(0, 0);
+    slave.snapshotAged(0, 0);
+    engine.update(0);
+    return { slave, engine };
+  }
+
+  it('confidence dip on a synced deck before tempo lock → coasts, no reset to 1×', () => {
+    const { slave, engine } = dip(true);
+    expect(slave.rate).toBe(1.05);
+    expect(engine.status.diag.B?.coasting).toBe(true);
+  });
+
+  it('a deck that never had a confident estimate is released to 1×', () => {
+    const { slave } = dip(false);
+    expect(slave.rate).toBe(1);
   });
 });

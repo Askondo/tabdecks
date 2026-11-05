@@ -3,7 +3,7 @@
 - **Tier:** High (why: changes the tempo and beat-phase estimates the grid hands to SYNC, the PLL, quantize
   and loops; sync-adjacent per CLAUDE.md. Expected to stay inside `src/dsp/` + `detection-driver.ts` +
   `beatgrid.ts`; L2 confirms no topology, worklet, message or settings change.)
-- **Status:** verified
+- **Status:** slice 1 done
 - **Serves:** vision Target Users 1 (live DJs with web sources); USP "Ableton Link tempo sync" and
   "Tempo warp" (both need an exact BPM; loops need it to not drift)
 - **OPEN.md entry:** yes
@@ -420,3 +420,6 @@ superseded note, a `docs/systems/beat-grid.md` card (via `/handoff`).
   Round-2 HIGH fixed. Applied: everLocked reset list corrected, remaining bpmLocked readers named in slice 1.
 - 2026-11-05 · verified by plan-reviewer. Deviations / open: none.
 - 2026-11-05 · Owner: test set = 31 dev + ~30 varied held-out tracks before slice 3 (was ~100, 70/30). Deviations / open: none.
+- 2026-11-05 · slice 1 · verify 6 passed (189 tests) · /review (opus): 2 HIGH, 4 MEDIUM, 3 LOW, all fixed. Deviations / open:
+  stop condition NOT met: |drift4| 32 bars after start p90 1.73 / 1.83 ms on tracks within ±1 BPM (16/19, 18/23 under 1 ms), all-track p90 dominated by 12 / 8 wrong tempo-class picks of the inducer (unchanged from baseline; not a tracker error) — owner decides; locked count 31/31 unchanged.
+  Signatures beyond L3, the grid-reset fix (inducer + tracker reset) and the tuning (lags to 128 beats, 120 s envelope): commit body.

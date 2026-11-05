@@ -9,6 +9,7 @@ import { Routing, type RoutingState } from './routing';
 import { getFxDescriptor } from './fx/registry';
 import type { BeatGridState } from './beatgrid';
 import type { EqBand } from './eq';
+import { phaseSnapRatio } from '@/dsp/pll';
 import type { TransportStatus } from '@/dsp/transport-dsp';
 import type { DeckId } from '@/messaging/protocol';
 
@@ -462,10 +463,10 @@ export class AudioEngine {
         const masterBpm = this.decks[masterId as DeckId].transport.grid.state.bpm;
         const deckBpm   = this.decks[deck].transport.grid.state.bpm;
         if (masterBpm !== null && deckBpm !== null) {
-          const ratio = Math.round(masterBpm) / Math.round(deckBpm);
+          const ratio = phaseSnapRatio(masterBpm, deckBpm);
           // Match tempo across the full varispeed range — not ±8 %, which would
           // leave faster/slower tracks permanently un-matched.
-          this.decks[deck].transport.setRate(Math.min(2, Math.max(0.5, ratio)));
+          this.decks[deck].transport.setRate(ratio);
         }
       }
       // Phase align.

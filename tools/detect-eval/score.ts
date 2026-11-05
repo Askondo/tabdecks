@@ -14,6 +14,8 @@ export interface TrackScore {
   firstLockS: number | null;
   /** Seconds until BPM (±0.5), beat phase (±tol) and the displayed "1" are right and stay right to the end. */
   lockS: number | null;
+  /** Seconds until the tracker reports 'locked' (exact tempo) and stays locked to the end; null = never. */
+  tempoLockS: number | null;
   /** Final grid BPM minus truth BPM (null = never locked). */
   bpmErr: number | null;
   /** Final BPM is ~2× or ~½× truth. */
@@ -42,6 +44,9 @@ export interface TrackScore {
   maxJumpMs: number | null;
   /** Drift of a 4-bar / 8-bar loop cut from the final grid against truth, ms (signed: + = loop too long). */
   loopDrift4Ms: number | null;
+  /** The same 4-bar loop drift from the grid 32 bars (at the true tempo) after capture start: the plan's
+   *  measurement point. null when the run is shorter or the grid is not up by then. */
+  loopDrift4At32Ms: number | null;
   loopDrift8Ms: number | null;
   /** Mean grid confidence while the displayed "1" is right / wrong (does the number mean anything?). */
   confWhenRight: number | null;
@@ -69,12 +74,12 @@ const meanOf =(xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => 
 
 function emptyScore(): TrackScore {
   return {
-    firstLockS: null, lockS: null, bpmErr: null, octave: false,
+    firstLockS: null, lockS: null, tempoLockS: null, bpmErr: null, octave: false,
     phaseMedMs: null, phaseP90Ms: null, phaseSpreadMs: null, hit20: null, hit70: null,
     oneCorrectShare: null, oneMissingShare: null, displayedOneShare: null,
     oneChanges: 0, oneChangesPerMin: null, wrongBeat: [0, 0, 0],
     gridJumps: 0, gridJumpsPerMin: null, maxJumpMs: null,
-    loopDrift4Ms: null, loopDrift8Ms: null, confWhenRight: null, confWhenWrong: null,
+    loopDrift4Ms: null, loopDrift4At32Ms: null, loopDrift8Ms: null, confWhenRight: null, confWhenWrong: null,
   };
 }
 
@@ -105,6 +110,8 @@ export function score(
   const lastPeriod = (60 / last.bpm!) * sampleRate;
   out.loopDrift4Ms = 16 * (lastPeriod - truthPeriod) * msPerSample;
   out.loopDrift8Ms = 32 * (lastPeriod - truthPeriod) * msPerSample;
+  const at32 = snaps.find((s) => s.atSample >= 128 * truthPeriod);
+  if (at32 && at32.bpm !== null) out.loopDrift4At32Ms = 16 * ((60 / at32.bpm) * sampleRate - truthPeriod) * msPerSample;
 
   const phases: number[] = [];
   const good = new Set<GridSnapshot>();
@@ -185,6 +192,9 @@ export function score(
   let k = snaps.length;
   while (k > 0 && good.has(snaps[k - 1]!)) k--;
   out.lockS = k < snaps.length ? snaps[k]!.atSample / sampleRate : null;
+  let j = snaps.length;
+  while (j > 0 && snaps[j - 1]!.tempoLock === 'locked') j--;
+  out.tempoLockS = j < snaps.length ? snaps[j]!.atSample / sampleRate : null;
   const minutes = (last.atSample - locked[0]!.atSample) / sampleRate / 60;
   out.oneChangesPerMin = minutes > 0 ? out.oneChanges / minutes : null;
   out.gridJumpsPerMin = minutes > 0 ? out.gridJumps / minutes : null;
@@ -199,6 +209,8 @@ export interface ReportRow {
   offset: number;
   startS: number;
   score: TrackScore | null;
+  /** Main-thread detection ms per minute of audio for this run (not part of the score). */
+  detectMsPerMin?: number;
   skipped?: string;
 }
 
@@ -216,6 +228,20 @@ export interface Summary {
   gridJumpsPerMin: number | null;
   /** Median |4-bar loop drift|, ms (median: a few wrong-BPM tracks would swamp a mean). */
   absLoopDrift4Ms: number | null;
+  /** The tempo criterion (plan L1): |4-bar loop drift| 32 bars after capture start, ms, over ALL scored
+   *  tracks (no grid by then counts as infinite): p90, worst, and how many tracks drift less than 1 ms. */
+  loopDrift4P90Ms: number | null;
+  loopDrift4WorstMs: number | null;
+  driftUnder1Ms: number;
+  /** The same over the tracks whose final BPM is within ±1 of truth only: how exact the tempo is once the
+   *  tempo class is right (wrong classes, e.g. a 3:2 pick by the inducer, show up in bpmWithin1). */
+  inClassDrift4P90Ms: number | null;
+  inClassDriftUnder1Ms: number;
+  /** Tracks whose tracker reached and kept 'locked', and the mean time to it, s. */
+  tempoLocked: number;
+  meanTempoLockS: number | null;
+  /** Mean detection cost, ms of main-thread time per minute of audio (null when not measured). */
+  detectMsPerMin: number | null;
   hit20: number | null;
   hit70: number | null;
   /** Median of per-track median phase errors: the constant decoder/marker bias estimate. */
@@ -241,6 +267,12 @@ export function summarize(rows: ReportRow[]): Summary {
   const all = (f: (s: TrackScore) => number | null): number[] => scored.map((s) => f(s) ?? 0);
   const phaseMeds = vals((s) => s.phaseMedMs);
   const lockTimes = vals((s) => s.lockS);
+  const tempoLockTimes = vals((s) => s.tempoLockS);
+  const at32 = (s: TrackScore): number => (s.loopDrift4At32Ms === null ? Infinity : Math.abs(s.loopDrift4At32Ms));
+  const absDrift = scored.map(at32);
+  const inClass = locked.filter((s) => !s.octave && s.bpmErr !== null && Math.abs(s.bpmErr) < 1).map(at32);
+  const finiteOrNull = (v: number): number | null => (Number.isFinite(v) ? v : null);
+  const costs = rows.map((r) => r.detectMsPerMin).filter((v): v is number => v !== undefined && Number.isFinite(v));
   return {
     tracks: scored.length,
     locked: locked.length,
@@ -253,6 +285,14 @@ export function summarize(rows: ReportRow[]): Summary {
     oneMovesPerMin: meanOf(vals((s) => s.oneChangesPerMin)),
     gridJumpsPerMin: meanOf(vals((s) => s.gridJumpsPerMin)),
     absLoopDrift4Ms: medianOrNull(vals((s) => (s.loopDrift4Ms === null ? null : Math.abs(s.loopDrift4Ms)))),
+    loopDrift4P90Ms: absDrift.length ? finiteOrNull(quantile(absDrift, 0.9)) : null,
+    loopDrift4WorstMs: absDrift.length ? finiteOrNull(Math.max(...absDrift)) : null,
+    driftUnder1Ms: absDrift.filter((v) => v < 1).length,
+    inClassDrift4P90Ms: inClass.length ? finiteOrNull(quantile(inClass, 0.9)) : null,
+    inClassDriftUnder1Ms: inClass.filter((v) => v < 1).length,
+    tempoLocked: tempoLockTimes.length,
+    meanTempoLockS: meanOf(tempoLockTimes),
+    detectMsPerMin: meanOf(costs),
     hit20: meanOf(all((s) => s.hit20)),
     hit70: meanOf(all((s) => s.hit70)),
     phaseBiasMs: phaseMeds.length ? quantile(phaseMeds, 0.5) : null,

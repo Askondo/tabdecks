@@ -140,3 +140,11 @@ export function pllStep(
     ratioInRange: ratio >= MIN_RATE && ratio <= MAX_RATE,
   };
 }
+
+/**
+ * Base playback rate that makes a deck play at the master's tempo: master BPM / deck BPM, unrounded (the
+ * grid BPMs are exact, so rounding here would be the error), over the full varispeed range.
+ */
+export function phaseSnapRatio(masterBpm: number, deckBpm: number): number {
+  return Math.min(2, Math.max(0.5, masterBpm / deckBpm));
+}

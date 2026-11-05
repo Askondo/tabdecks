@@ -1,9 +1,11 @@
+import { MIN_CONFIDENCE, type TempoLock, type TrackerOutput } from '@/dsp/grid-tracker';
 import { ONSET_HOP, ONSET_LATENCY_S } from '@/dsp/onset-detect';
-import type { TempoEstimate } from '@/dsp/tempo-induction';
 
 export interface BeatGridState {
+  /** Exact in auto mode and for tap; integer when typed or stepped with ±. */
   bpm: number | null;
-  /** Absolute sample position of a beat (grid anchor). */
+  /** Absolute sample position of a beat (grid anchor): the EFFECTIVE anchor, detector + user offset.
+   *  All grid math uses it. */
   anchor: number | null;
   /** 0..1; manual grids report 1. */
   confidence: number;
@@ -12,26 +14,36 @@ export interface BeatGridState {
   phraseBars: number | null;
   /** Beat-of-bar (0..3) carrying the downbeat, or null. */
   downbeatOffset: number | null;
-  /** True once auto-detection has locked; clears only after silence unlock. */
-  bpmLocked: boolean;
+  /** Auto tempo: 'searching' (rough BPM, shown dim) or 'locked' (exact BPM, two decimals). Display only. */
+  tempoLock: TempoLock;
+  /** Had a confident estimate (the old `bpmLocked` meaning). The sync trust gate reads this: a confidence dip
+   *  on a grid that ever locked coasts instead of releasing to 1×. Cleared only by `clearManual` and
+   *  `unlockBpmDetection`, never by a tracker re-lock. */
+  everLocked: boolean;
+  /** The user's nudge on top of the detector anchor, samples (informational; 0 in manual mode, where a nudge
+   *  moves the manual anchor itself). */
+  userOffsetSamples: number;
 }
 
 /**
  * Per-deck beat grid over the recorded timeline (absolute samples — same
  * addressing as the transport ring buffer and PeakStore).
  *
- * Auto mode follows the tempo inducer with smoothing: BPM blends toward new
- * estimates; the anchor only moves when the detected phase drifts > 30 ms
- * (otherwise the old phase is kept, projected forward) so the grid doesn't
- * jitter between estimates.
+ * Auto mode shows the grid tracker's output (src/dsp/grid-tracker.ts): an exact BPM (never rounded) and a
+ * phase that only moves by the tracker's small corrections. The DJ's nudge is a separate offset on top of
+ * the detector anchor that detector updates never overwrite. Typed/± BPM is integer; tap is exact.
  */
 export class BeatGrid {
   private bpm: number | null = null;
+  /** Detector anchor (auto) or the manual anchor (manual). */
   private anchor: number | null = null;
+  /** User nudge on top of the detector anchor (auto only). */
+  private userOffset = 0;
   private confidence = 0;
   private source: 'auto' | 'manual' = 'auto';
   private taps: number[] = [];
-  private bpmLocked = false;
+  private everLocked = false;
+  private tempoLock: TempoLock = 'searching';
   /** While a deck is PLL-slaved the loop is the sole phase authority — detection
    *  must not snap the anchor (or change BPM) under it, or the discrete anchor
    *  correction acts as a relay nonlinearity and the loop limit-cycles. */
@@ -41,22 +53,29 @@ export class BeatGrid {
   private downbeatOffset: number | null = null;
 
   onChange: (() => void) | null = null;
+  /** Fires when the grid goes back to fresh auto (`clearManual`, `unlockBpmDetection`); the detection driver
+   *  resets its tracker here so the old tempo is not adopted again. */
+  onAutoReset: (() => void) | null = null;
 
   constructor(readonly sampleRate: number) {}
 
   get state(): BeatGridState {
     return {
       bpm: this.bpm,
-      anchor: this.anchor,
+      anchor: this.effectiveAnchor,
       confidence: this.source === 'manual' ? 1 : this.confidence,
       source: this.source,
       phraseBars: this.phraseBars,
       downbeatOffset: this.downbeatOffset,
-      bpmLocked: this.bpmLocked,
+      tempoLock: this.tempoLock,
+      everLocked: this.everLocked,
+      userOffsetSamples: this.userOffset,
     };
   }
 
-  get bpmIsLocked(): boolean { return this.bpmLocked; }
+  private get effectiveAnchor(): number | null {
+    return this.anchor === null ? null : this.anchor + this.userOffset;
+  }
 
   /** Freeze the grid as a fixed phase reference while the deck is PLL-slaved.
    *  When held, auto-detection still tracks confidence but never moves the
@@ -85,74 +104,59 @@ export class BeatGrid {
   // ── Auto detection ───────────────────────────────────────────────────────
 
   /**
-   * Fold in a tempo estimate. `nowSample` is the current absolute sample (the
-   * live edge) — it drives the re-lock timer so a real tempo change is adopted
-   * but momentary mis-detections are ignored.
+   * Fold in the grid tracker's output.
    *
-   * - First lock: adopt immediately.
-   * - Within ±4% of the held tempo: stay locked (blend BPM, correct phase only
-   *   on audible drift) and clear any divergence candidate.
-   * - Beyond ±4%: only re-grid once a *consistent* divergent tempo has held for
-   *   RELOCK_SECONDS; otherwise keep the current grid steady.
+   * - Low confidence: decay the confidence, keep the grid.
+   * - PLL-slaved (sync-held) with a grid: the loop owns phase. Track confidence only — a discrete anchor
+   *   or BPM change here would make the loop limit-cycle. The refined grid applies after release.
+   * - Otherwise adopt the tracker's period and anchor (frames → samples; the detector latency correction
+   *   is applied here, once).
    */
-  updateFromDetection(est: TempoEstimate, _nowSample: number): void {
+  updateFromTracker(out: TrackerOutput): void {
     if (this.source === 'manual') return;
-    if (est.confidence < 0.2) {
+    if (out.confidence < MIN_CONFIDENCE) {
       this.confidence = Math.max(0, this.confidence - 0.1); // decay, keep grid
       this.onChange?.();
       return;
     }
+    if (out.periodFrames === null || out.anchorFrame === null) return;
 
-    // PLL-slaved: the loop owns phase. Track confidence but never move the
-    // anchor/BPM (a discrete anchor snap here would make the loop limit-cycle).
     if (this.syncHold && this.bpm !== null) {
-      this.confidence = est.confidence;
+      this.confidence = out.confidence;
       this.onChange?.();
       return;
     }
 
-    const newAnchor = est.anchorFrame * ONSET_HOP + ONSET_HOP / 2 - ONSET_LATENCY_S * this.sampleRate;
-
-    if (this.bpm === null) {
-      // First lock (or re-lock after silence unlock).
-      this.bpm = Math.round(est.bpm);
-      this.anchor = newAnchor;
-      this.confidence = est.confidence;
-      this.bpmLocked = true;
-    } else {
-      // BPM frozen — phase-correct only.
-      const period = this.beatSamples!;
-      const phaseErr = this.phaseErrorSamples(newAnchor, period);
-      if (Math.abs(phaseErr) > 0.03 * this.sampleRate) this.anchor = newAnchor;
-      this.confidence = est.confidence;
-    }
-
+    this.bpm = (60 * this.sampleRate) / (out.periodFrames * ONSET_HOP);
+    this.anchor = out.anchorFrame * ONSET_HOP + ONSET_HOP / 2 - ONSET_LATENCY_S * this.sampleRate;
+    this.confidence = out.confidence;
+    this.tempoLock = out.lock;
+    this.everLocked = true;
     this.onChange?.();
   }
 
   /** Allow fresh BPM detection after silence. Clears BPM so the next confident
-   *  estimate goes through the first-lock path and re-sets bpmLocked. */
+   *  estimate adopts the tracker's grid and re-sets everLocked. */
   unlockBpmDetection(): void {
     if (this.source === 'manual') return;
-    this.bpmLocked = false;
+    this.everLocked = false;
+    this.tempoLock = 'searching';
     this.bpm = null;
     this.anchor = null;
+    this.userOffset = 0;
     this.confidence = 0;
+    this.onAutoReset?.();
     this.onChange?.();
-  }
-
-  private phaseErrorSamples(pos: number, period: number): number {
-    if (this.anchor === null) return Infinity;
-    const off = (pos - this.anchor) % period;
-    return off > period / 2 ? off - period : off;
   }
 
   // ── Manual control ───────────────────────────────────────────────────────
 
-  setManualBpm(bpm: number, anchor?: number): void {
-    this.bpm = Math.min(300, Math.max(30, Math.round(bpm)));
-    if (anchor !== undefined) this.anchor = anchor;
-    this.anchor ??= 0;
+  /** Typed / ± BPM is integer; `exact` (tap) keeps the fraction. Without an anchor the manual grid keeps the
+   *  current effective anchor (detector + nudge). */
+  setManualBpm(bpm: number, anchor?: number, opts?: { exact?: boolean }): void {
+    this.bpm = Math.min(300, Math.max(30, opts?.exact ? bpm : Math.round(bpm)));
+    this.anchor = anchor ?? this.effectiveAnchor ?? 0;
+    this.userOffset = 0;
     this.source = 'manual';
     this.onChange?.();
   }
@@ -164,8 +168,11 @@ export class BeatGrid {
     this.taps = [];
     this.bpm = null;
     this.anchor = null;
+    this.userOffset = 0;
     this.confidence = 0;
-    this.bpmLocked = false;
+    this.everLocked = false;
+    this.tempoLock = 'searching';
+    this.onAutoReset?.();
     this.onChange?.();
   }
 
@@ -178,14 +185,17 @@ export class BeatGrid {
       let sum = 0;
       for (let i = 1; i < this.taps.length; i++) sum += this.taps[i]! - this.taps[i - 1]!;
       const period = sum / (this.taps.length - 1);
-      this.setManualBpm((60 * this.sampleRate) / period, absSample);
+      this.setManualBpm((60 * this.sampleRate) / period, absSample, { exact: true });
     }
   }
 
-  /** Shift the grid anchor by milliseconds (audible nudge). */
+  /** Shift the grid anchor by milliseconds (audible nudge). In auto mode this is the user offset, which
+   *  detector updates never overwrite. */
   nudge(ms: number): void {
     if (this.anchor === null) return;
-    this.anchor += (ms / 1000) * this.sampleRate;
+    const d = (ms / 1000) * this.sampleRate;
+    if (this.source === 'auto') this.userOffset += d;
+    else this.anchor += d;
     this.onChange?.();
   }
 
@@ -194,14 +204,16 @@ export class BeatGrid {
   /** Fractional beat index at an absolute sample (0 at the anchor). */
   beatIndexAt(absSample: number): number | null {
     const period = this.beatSamples;
-    if (period === null || this.anchor === null) return null;
-    return (absSample - this.anchor) / period;
+    const anchor = this.effectiveAnchor;
+    if (period === null || anchor === null) return null;
+    return (absSample - anchor) / period;
   }
 
   sampleAtBeat(beatIndex: number): number | null {
     const period = this.beatSamples;
-    if (period === null || this.anchor === null) return null;
-    return this.anchor + beatIndex * period;
+    const anchor = this.effectiveAnchor;
+    if (period === null || anchor === null) return null;
+    return anchor + beatIndex * period;
   }
 
   /** Absolute sample of the beat nearest to absSample. */

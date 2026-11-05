@@ -1,7 +1,7 @@
 // The detection harness (tools/detect-eval) on a synthetic click track with a known BPM and "1".
 // Proves the scoring + simulation plumbing; real-track numbers come from `npm run detect:eval`.
 import { describe, expect, it } from 'vitest';
-import { simulate } from '../../tools/detect-eval/simulate';
+import { simulate, simulateRun } from '../../tools/detect-eval/simulate';
 import { diff, markerSuspects, score, summarize, type Report, type ReportRow } from '../../tools/detect-eval/score';
 
 const SR = 48000;
@@ -30,8 +30,7 @@ function clickTrack(bpm: number, seconds: number, firstOneS: number, accent = 1,
 }
 
 describe('detect-eval on a synthetic click track', () => {
-  // Integer BPM on purpose: the grid rounds BPM on lock, and a fractional tempo drifts off the beat grid
-  // quickly enough that no "1" is found at all (a baseline finding of this harness, fixed by the detection plan).
+  // Integer BPM here so the "1" and phase tests stay simple; fractional tempos are covered further down.
   const bpm = 125;
   const pcm = clickTrack(bpm, 100, 0.5, 0.6);
   const snaps = simulate(pcm, SR, { startSample: 0, durationS: 90 });
@@ -44,7 +43,7 @@ describe('detect-eval on a synthetic click track', () => {
 
   it('finds the BPM, the beat phase and a correct, steady "1"', () => {
     const sc = score(snaps, truth, SR, 0);
-    expect(sc.bpmErr).toBe(0);
+    expect(Math.abs(sc.bpmErr!)).toBeLessThan(0.01); // exact tempo, no longer an integer
     expect(sc.octave).toBe(false);
     expect(Math.abs(sc.phaseMedMs!)).toBeLessThan(20);
     expect(sc.oneCorrectShare).toBeGreaterThan(0.4);
@@ -66,7 +65,7 @@ describe('detect-eval on a synthetic click track', () => {
     const start = Math.round(20.3 * SR);
     const s2 = simulate(pcm, SR, { startSample: start, durationS: 60 });
     const sc = score(s2, truth, SR, start);
-    expect(sc.bpmErr).toBe(0);
+    expect(Math.abs(sc.bpmErr!)).toBeLessThan(0.02);
     expect(Math.abs(sc.phaseMedMs!)).toBeLessThan(20);
     expect(sc.oneCorrectShare).toBeGreaterThan(0.3);
     // Once settled (last 10 s), the "1" maps onto the truth bar start with a non-zero capture start.
@@ -102,7 +101,7 @@ describe('detect-eval on a synthetic click track', () => {
     expect(sc.loopDrift4Ms!).toBeCloseTo(-24.5, 0);
     expect(sc.loopDrift8Ms!).toBeCloseTo(2 * sc.loopDrift4Ms!, 5);
     const steady = score(snaps, truth, SR, 0);
-    expect(steady.loopDrift4Ms).toBe(0);
+    expect(Math.abs(steady.loopDrift4Ms!)).toBeLessThan(1); // the tempo criterion of the detection plan
     const jumpy = snaps.map((s, i) => (s.anchor === null ? s : { ...s, anchor: s.anchor + (i % 40 < 20 ? 0 : 0.05 * SR) }));
     expect(score(jumpy, truth, SR, 0).gridJumps).toBeGreaterThan(steady.gridJumps);
   });
@@ -122,7 +121,7 @@ describe('detect-eval on a synthetic click track', () => {
 
   it('equal kicks: the pipeline locks on the beat (precondition for the target below)', () => {
     const sc = score(flatSnaps, truth, SR, 0);
-    expect(sc.bpmErr).toBe(0);
+    expect(Math.abs(sc.bpmErr!)).toBeLessThan(0.01);
     expect(sc.hit70!).toBeGreaterThan(0.9);
   });
 
@@ -133,6 +132,52 @@ describe('detect-eval on a synthetic click track', () => {
     const sc = score(flatSnaps, truth, SR, 0);
     const wrongShare = sc.wrongBeat.reduce((a, b) => a + b, 0) / flatSnaps.length;
     expect(wrongShare > 0.1 && (sc.confWhenWrong ?? 0) > 0.5).toBe(false);
+  });
+});
+
+describe('exact tempo end to end', () => {
+  // A tempo no integer BPM can express. The tracker finds it by repetition and reports tempo lock; a 4-bar
+  // loop cut from the final grid then drifts well under 1 ms.
+  const bpm = 127.53;
+  const pcm = clickTrack(bpm, 100, 0.5, 0.6);
+  const run = simulateRun(pcm, SR, { startSample: 0, durationS: 90 });
+  const sc = score(run.snaps, { bpm, downbeatMs: 500 }, SR, 0);
+
+  it('finds the fractional BPM; 4-bar loop drift < 1 ms', () => {
+    expect(Math.abs(sc.bpmErr!)).toBeLessThan(0.05);
+    expect(Math.abs(sc.loopDrift4Ms!)).toBeLessThan(1);
+    expect(Math.abs(sc.loopDrift4At32Ms!)).toBeLessThan(1); // already at the plan's measurement point
+  });
+
+  it('reports a tempo lock that holds to the end, and the detection cost', () => {
+    expect(sc.tempoLockS).not.toBeNull();
+    expect(sc.tempoLockS!).toBeLessThan(60);
+    expect(run.snaps[0]!.tempoLock).toBe('searching');
+    expect(run.detectMs).toBeGreaterThan(0);
+    expect(run.audioS).toBeCloseTo(90, 5);
+  });
+
+  it('summarizes loop drift p90 / worst, tempo lock and cost', () => {
+    const row = (drift: number | null, lock: number | null, cost?: number): ReportRow => ({
+      file: 'x.mp3', offset: 0, startS: 0, detectMsPerMin: cost,
+      score: { ...score([], { bpm: 120, downbeatMs: 0 }, SR, 0), firstLockS: 1, bpmErr: 0, loopDrift4At32Ms: drift, tempoLockS: lock },
+    });
+    const rows = [0.1, -0.2, 0.3, -0.4, 0.5, 0.6, -0.7, 0.8, -0.9, 5].map((d, i) => row(d, 10 + i, 100 + i));
+    const sum = summarize([...rows, row(null, null)]);
+    expect(sum.loopDrift4WorstMs).toBeNull(); // the track with no grid at 32 bars counts as infinite
+    expect(sum.driftUnder1Ms).toBe(9);
+    expect(summarize(rows).loopDrift4WorstMs).toBe(5);
+    // A wrong tempo class (3:2 pick) fails the headline but not the within-class view.
+    const wrong = { ...row(3000, 10), score: { ...row(3000, 10).score!, bpmErr: 40 } };
+    const withWrong = summarize([...rows, wrong]);
+    expect(withWrong.loopDrift4WorstMs).toBe(3000);
+    expect(withWrong.inClassDrift4P90Ms).toBe(5);
+    expect(withWrong.inClassDriftUnder1Ms).toBe(9);
+    expect(summarize(rows).loopDrift4P90Ms).toBe(5); // 10 values: the 90th percentile index is the last
+    expect(sum.tempoLocked).toBe(10);
+    expect(sum.meanTempoLockS).toBeCloseTo(14.5, 9);
+    expect(sum.detectMsPerMin).toBeCloseTo(104.5, 9);
+    expect(summarize([row(0.1, null)]).detectMsPerMin).toBeNull();
   });
 });
 

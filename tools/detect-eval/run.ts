@@ -8,7 +8,7 @@ import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { OfflineAudioContext } from 'node-web-audio-api';
-import { simulate } from './simulate';
+import { simulateRun } from './simulate';
 import { diff, markerSuspects, score, summarize, type Report, type ReportRow, type Summary } from './score';
 
 interface TruthTrack {
@@ -88,7 +88,10 @@ function summaryLine(label: string, s: Summary): string {
     ` · shown "1" ${pct(s.displayedOne)} · "1" ok ${pct(s.oneCorrect)} · "1" none ${pct(s.oneMissing)}` +
     ` · 1-moves/min ${f(s.oneMovesPerMin)} · jumps/min ${f(s.gridJumpsPerMin)} · median |drift4| ${f(s.absLoopDrift4Ms)} ms` +
     ` · hit20 ${pct(s.hit20)} · hit70 ${pct(s.hit70)} · bias ${f(s.phaseBiasMs)} ms` +
-    ` · full lock ${s.lockedFully} (mean ${f(s.meanLockS)} s)`
+    ` · full lock ${s.lockedFully} (mean ${f(s.meanLockS)} s)` +
+    ` · tempo lock ${s.tempoLocked} (mean ${f(s.meanTempoLockS)} s) · |drift4|@32 bars p90 ${f(s.loopDrift4P90Ms, 2)} worst ${f(s.loopDrift4WorstMs, 2)} ms, <1 ms on ${s.driftUnder1Ms}/${s.tracks}` +
+    ` (within ±1 BPM: p90 ${f(s.inClassDrift4P90Ms, 2)} ms, <1 ms on ${s.inClassDriftUnder1Ms}/${s.bpmWithin1})` +
+    ` · detect ${f(s.detectMsPerMin, 0)} ms/min`
   );
 }
 
@@ -139,9 +142,9 @@ async function main(): Promise<void> {
     }
     for (const o of offsets) {
       const start = pickStart(pcm, sr, o);
-      const snaps = simulate(pcm, sr, { startSample: start, durationS: seconds });
+      const { snaps, detectMs, audioS } = simulateRun(pcm, sr, { startSample: start, durationS: seconds });
       const sc = score(snaps, { bpm: t.bpm, downbeatMs: t.gridMarkersMs[0]! }, sr, start, { tolMs: TOL_MS, decoderOffsetMs });
-      rows.push({ file: t.file, offset: o, startS: start / sr, score: sc });
+      rows.push({ file: t.file, offset: o, startS: start / sr, score: sc, detectMsPerMin: audioS > 0 ? detectMs / (audioS / 60) : undefined });
     }
   }
 

@@ -1,81 +1,32 @@
-// Refactor parity: DetectionDriver must make exactly the grid calls the pre-extraction DeckTransport
-// handler made (cadence, gates, call order). `LegacyHandler` is that handler, copied from
-// src/audio/transport.ts as of commit 4c96573; do not "improve" it — change the driver deliberately and
-// update both together.
-import { describe, expect, it } from 'vitest';
-import { BeatGrid } from '../../src/audio/beatgrid';
-import { DetectionDriver } from '../../src/audio/detection-driver';
-import { BandStore } from '../../src/audio/transport';
-import { OnsetDetector, ONSET_HOP } from '../../src/dsp/onset-detect';
-import { detectPhrase } from '../../src/dsp/phrase';
-import { TempoInducer, type TempoEstimate } from '../../src/dsp/tempo-induction';
+// Mixer/harness parity: the mixer runs detection inside DeckTransport's port handler, the offline harness
+// (tools/detect-eval/simulate.ts) drives the DetectionDriver directly. Both must end in the same grid for
+// the same PCM, or detect:eval numbers say nothing about what the DJ sees.
+import { describe, expect, it, vi } from 'vitest';
+
+// DeckTransport builds an AudioWorkletNode; node has none. A port stub is all the handler needs.
+class FakeWorkletNode {
+  port: { onmessage: ((e: { data: unknown }) => void) | null; postMessage: (m: unknown) => void } = {
+    onmessage: null,
+    postMessage: () => {},
+  };
+  parameters = new Map<string, { value: number }>();
+}
+vi.stubGlobal('AudioWorkletNode', FakeWorkletNode);
+
+import { DeckTransport } from '../../src/audio/transport';
+import { simulateRun, workletMessages } from '../../tools/detect-eval/simulate';
 
 const SR = 48000;
 
-class LegacyHandler {
-  private readonly inducer = new TempoInducer(SR / ONSET_HOP);
-  private statusCount = 0;
-  private reacquire = false;
-  /** Estimates made on the fast re-lock path (peaks bursts after a gap). */
-  relockEstimates = 0;
-  constructor(private grid: BeatGrid, private bands: BandStore, private onEstimate: (e: TempoEstimate) => void) {}
-
-  status(written: number): void {
-    if (++this.statusCount % 20 === 0) {
-      const est = this.inducer.estimate();
-      if (est) {
-        this.grid.updateFromDetection(est, written);
-        this.onEstimate(est);
-      }
-    }
-    if (this.statusCount % 40 === 0) this.updatePhrase(written);
-  }
-
-  peaks(firstFrame: number, onsets: Float32Array, written: number): void {
-    if (!onsets.length) return;
-    this.inducer.addFrames(onsets, firstFrame);
-    if (this.inducer.consumeGapEnded()) this.reacquire = true;
-    if (this.reacquire) {
-      const est = this.inducer.estimate();
-      if (est) {
-        this.relockEstimates++;
-        this.onEstimate(est);
-        if (est.confidence >= 0.25) {
-          this.grid.updateFromDetection(est, written);
-          this.reacquire = false;
-        }
-      }
-    }
-  }
-
-  private updatePhrase(written: number): void {
-    const g = this.grid.state;
-    if (g.bpm === null || g.anchor === null) return;
-    const beatSamples = (60 / g.bpm) * SR;
-    const lastBeat = this.grid.beatIndexAt(written);
-    if (lastBeat === null) return;
-    const last = Math.floor(lastBeat);
-    const first = Math.max(0, last - 256);
-    const energies: number[] = [];
-    for (let b = first; b <= last; b++) {
-      const pos = this.grid.sampleAtBeat(b);
-      if (pos === null) continue;
-      energies.push(this.bands.between(pos, pos + beatSamples).low);
-    }
-    if (energies.length < 16) return;
-    const r = detectPhrase(energies);
-    if (r && r.confidence > 0.1) this.grid.setPhrase(r.downbeatOffset, r.phraseBars);
-  }
-}
-
-/** 125 BPM phrased kick track with a 4 s break (silence) in the middle, to exercise the gap/re-lock path. */
-function track(): Float32Array {
-  const pcm = new Float32Array(70 * SR);
-  const period = (60 / 125) * SR;
+/** Phrased kick track; by default 125 BPM with a 4 s break (silence) in the middle, to exercise the gap/re-lock
+ *  path. `into` writes into an existing buffer from `fromS` (a second track captured onto the deck). */
+function track(bpm = 125, seconds = 70, breakAt: number | null = 30, into?: Float32Array, fromS = 0): Float32Array {
+  const pcm = into ?? new Float32Array(seconds * SR);
+  const period = (60 / bpm) * SR;
   for (let k = 0; ; k++) {
-    const pos = Math.round(0.5 * SR + k * period);
-    if (pos >= pcm.length) break;
-    if (pos > 30 * SR && pos < 34 * SR) continue;
+    const pos = Math.round((fromS + 0.5) * SR + k * period);
+    if (pos >= pcm.length || pos >= (fromS + seconds) * SR) break;
+    if (breakAt !== null && pos > breakAt * SR && pos < (breakAt + 4) * SR) continue;
     const gain = (k % 4 === 0 ? 1 : 0.6) * (Math.floor(k / 4) % 16 >= 8 ? 0.5 : 1);
     for (let i = 0; i < 0.12 * SR && pos + i < pcm.length; i++) {
       pcm[pos + i]! += gain * Math.exp(-i / (0.03 * SR)) * Math.sin((2 * Math.PI * 55 * i) / SR);
@@ -84,74 +35,87 @@ function track(): Float32Array {
   return pcm;
 }
 
-describe('DetectionDriver parity with the pre-extraction handler', () => {
-  it('makes the same estimates and grid states, event by event', () => {
+describe('detection-driver', () => {
+  it('DeckTransport and simulate.ts produce identical grid states for the same PCM', () => {
     const pcm = track();
-    const gridA = new BeatGrid(SR);
-    const gridB = new BeatGrid(SR);
-    const bandsA = new BandStore(80 * SR);
-    const bandsB = new BandStore(80 * SR);
-    const estA: string[] = [];
-    const estB: string[] = [];
-    const legacy = new LegacyHandler(gridA, bandsA, (e) => estA.push(`${e.bpm}|${e.anchorFrame}|${e.confidence}`));
-    const driver = new DetectionDriver(SR, gridB, bandsB, (e) => estB.push(`${e.bpm}|${e.anchorFrame}|${e.confidence}`));
+    const opts = { startSample: 0, durationS: 70 };
 
-    const onset = new OnsetDetector(SR);
-    let written = 0;
-    let sinceStatus = 0;
-    let first = -1;
-    let seen = 0;
-    let on: number[] = [];
-    let lo: number[] = [];
-    let mi: number[] = [];
-    let hi: number[] = [];
-    let statusSeen = false;
-    let lastStatus = 0;
-    const gridStates: string[] = [];
-    const stateOf = (g: BeatGrid): string => JSON.stringify(g.state);
+    const sim = simulateRun(pcm, SR, opts).snaps;
 
-    for (let pos = 0; pos + 128 <= pcm.length; pos += 128) {
-      onset.process(pcm.subarray(pos, pos + 128), 128);
-      written += 128;
-      const frames = onset.drainFrames();
-      const b = onset.drainBands();
-      if (frames.length) {
-        if (first < 0) first = seen;
-        seen += frames.length;
-        on.push(...frames);
-        lo.push(...b.low);
-        mi.push(...b.mid);
-        hi.push(...b.high);
-      }
-      if (on.length >= 8) {
-        const o = Float32Array.from(on);
-        const fallback = statusSeen ? lastStatus : first * ONSET_HOP;
-        for (const bs of [bandsA, bandsB]) bs.set(first, Float32Array.from(lo), Float32Array.from(mi), Float32Array.from(hi));
-        legacy.peaks(first, o, fallback);
-        driver.onPeaks(first, o, fallback);
-        gridStates.push(stateOf(gridA), stateOf(gridB));
-        first = -1;
-        on = [];
-        lo = [];
-        mi = [];
-        hi = [];
-      }
-      sinceStatus += 128;
-      if (sinceStatus >= 2400) {
-        sinceStatus = 0;
-        statusSeen = true;
-        lastStatus = written;
-        legacy.status(written);
-        driver.onStatus(written);
-        gridStates.push(stateOf(gridA), stateOf(gridB));
+    const transport = new DeckTransport({ sampleRate: SR } as unknown as AudioContext);
+    let estimates = 0;
+    let peaksPathEstimates = 0; // estimates made on the fast re-lock path (inside a peaks message)
+    let inPeaks = false;
+    transport.onEstimate = () => {
+      estimates++;
+      if (inPeaks) peaksPathEstimates++;
+    };
+    const port = (transport.node as unknown as FakeWorkletNode).port;
+    const live: typeof sim = [];
+    for (const m of workletMessages(pcm, SR, opts)) {
+      inPeaks = m.type === 'peaks';
+      port.onmessage!({ data: m.type === 'status' ? { ...m, status: { ...m.status } } : m });
+      inPeaks = false;
+      if (m.type === 'status') {
+        const g = transport.grid.state;
+        live.push({
+          atSample: m.status.written,
+          bpm: g.bpm,
+          anchor: g.anchor,
+          downbeatOffset: g.downbeatOffset,
+          confidence: g.confidence,
+          tempoLock: g.tempoLock,
+        });
       }
     }
 
-    expect(estB).toEqual(estA);
-    expect(estA.length).toBeGreaterThan(40); // the sequence really exercised estimation
-    expect(legacy.relockEstimates).toBeGreaterThan(0); // …including the fast re-lock path after the break
-    for (let i = 0; i < gridStates.length; i += 2) expect(gridStates[i + 1]).toBe(gridStates[i]);
-    expect(gridB.state.bpm).toBe(125);
-    expect(gridB.state.downbeatOffset).not.toBeNull(); // phrase path ran, not just tempo
+    expect(live).toEqual(sim);
+    expect(sim.length).toBeGreaterThan(1000);
+    expect(estimates).toBeGreaterThan(40); // the sequence really exercised estimation
+    expect(peaksPathEstimates).toBeGreaterThan(0); // …including the fast re-lock path after the break
+    const last = transport.grid.state;
+    expect(Math.abs(last.bpm! - 125)).toBeLessThan(0.01);
+    expect(last.tempoLock).toBe('locked');
+    expect(last.downbeatOffset).not.toBeNull(); // phrase path ran, not just tempo
+  });
+
+  /** Feed `pcm` through a DeckTransport; `at(seconds, transport)` runs once when the live edge passes `seconds`. */
+  function play(pcm: Float32Array, at?: [number, (t: DeckTransport) => void]): { t: DeckTransport; states: { s: number; bpm: number | null; lock: string }[] } {
+    const t = new DeckTransport({ sampleRate: SR } as unknown as AudioContext);
+    const port = (t.node as unknown as FakeWorkletNode).port;
+    const states: { s: number; bpm: number | null; lock: string }[] = [];
+    let fired = false;
+    for (const m of workletMessages(pcm, SR, { startSample: 0, durationS: pcm.length / SR })) {
+      port.onmessage!({ data: m });
+      if (m.type !== 'status') continue;
+      const s = m.status.written / SR;
+      if (at && !fired && s >= at[0]) {
+        fired = true;
+        at[1](t);
+      }
+      states.push({ s, bpm: t.grid.state.bpm, lock: t.grid.state.tempoLock });
+    }
+    return { t, states };
+  }
+
+  it('a grid reset (new tab captured onto the deck, AUTO) restarts tempo finding', () => {
+    const both = new Float32Array(90 * SR);
+    track(124, 45, null, both, 0);
+    track(140, 45, null, both, 45);
+
+    const before = play(both).states.find((x) => x.s >= 45)!;
+    expect(before.lock).toBe('locked'); // precondition: the first track's tempo was locked
+
+    // Deck.attach calls grid.clearManual() when a new tab is captured: the tracker must start over, so the
+    // first grid after the reset is the NEW tempo, still searching — not the old locked one handed back.
+    const { states } = play(both, [45, (t) => t.grid.clearManual()]);
+    const after = states.filter((x) => x.s > 45);
+    expect(after[0]!.bpm).toBeNull();
+    const firstGrid = after.find((x) => x.bpm !== null)!;
+    expect(firstGrid.lock).toBe('searching');
+    expect(Math.abs(firstGrid.bpm! - 140)).toBeLessThan(2);
+    const last = after.at(-1)!;
+    expect(Math.abs(last.bpm! - 140)).toBeLessThan(0.05);
+    expect(last.lock).toBe('locked');
   });
 });

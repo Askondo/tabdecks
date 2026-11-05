@@ -231,7 +231,7 @@ export class SyncEngine {
       // Trust gate: on weak grids, coast if BPM was previously locked (gap/drop),
       // or release to 1× if the grid never had a confident lock.
       if (g.source === 'auto' && g.confidence < 0.25) {
-        if (g.bpmLocked) {
+        if (g.everLocked) {
           this.error[deck] = NaN; // hold current rate through transient low confidence
         } else {
           t.setRate(1);

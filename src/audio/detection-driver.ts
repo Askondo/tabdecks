@@ -4,6 +4,7 @@
 import type { BeatGrid } from './beatgrid';
 import type { BandStore } from './transport';
 import { detectPhrase } from '@/dsp/phrase';
+import { ENVELOPE_HISTORY_SECONDS, EnvelopeHistory, GridTracker } from '@/dsp/grid-tracker';
 import { TempoInducer, type TempoEstimate } from '@/dsp/tempo-induction';
 import { ONSET_HOP } from '@/dsp/onset-detect';
 
@@ -15,6 +16,8 @@ const REACQUIRE_CONFIDENCE = 0.25;
 
 export class DetectionDriver {
   private readonly inducer: TempoInducer;
+  private readonly history: EnvelopeHistory;
+  private readonly tracker: GridTracker;
   private statusCount = 0;
   /** After a rhythmical gap, estimate every peaks message until re-locked. */
   private reacquire = false;
@@ -26,7 +29,21 @@ export class DetectionDriver {
     /** Fires with every raw (pre-grid) estimate; the grid state it reads is as of this moment. */
     private readonly onEstimate?: (est: TempoEstimate) => void,
   ) {
-    this.inducer = new TempoInducer(sampleRate / ONSET_HOP);
+    const frameRate = sampleRate / ONSET_HOP;
+    this.inducer = new TempoInducer(frameRate);
+    this.history = new EnvelopeHistory(Math.ceil(ENVELOPE_HISTORY_SECONDS * frameRate));
+    this.tracker = new GridTracker(frameRate);
+    // A grid reset back to fresh auto (AUTO button, a new tab captured onto the deck) must restart tempo
+    // finding too, or the tracker would hand the old track's period straight back to the cleared grid.
+    grid.onAutoReset = () => this.resetTracking();
+  }
+
+  /** Forget the tempo: the inducer window, the tracked model and the envelope it was refined from. */
+  resetTracking(): void {
+    this.inducer.reset();
+    this.tracker.reset();
+    this.history.reset();
+    this.reacquire = false;
   }
 
   /** True while the capture edge is in a drop/breakdown (the SyncEngine coasts). */
@@ -36,9 +53,10 @@ export class DetectionDriver {
 
   /** A peaks burst arrived. `written` = the live edge in absolute samples (latest status, or the burst's
    *  own bucket position before the first status). */
-  onPeaks(onsetsFirstFrame: number, onsets: Float32Array, written: number): void {
+  onPeaks(onsetsFirstFrame: number, onsets: Float32Array, _written: number): void {
     if (!onsets.length) return;
     this.inducer.addFrames(onsets, onsetsFirstFrame);
+    this.history.push(onsetsFirstFrame, onsets);
     // Fast re-lock after a drop/breakdown: estimate every peaks burst (~85 ms)
     // instead of the ~1 Hz status cadence until the grid re-locks.
     if (this.inducer.consumeGapEnded()) this.reacquire = true;
@@ -47,7 +65,7 @@ export class DetectionDriver {
     if (!est) return;
     this.onEstimate?.(est);
     if (est.confidence >= REACQUIRE_CONFIDENCE) {
-      this.grid.updateFromDetection(est, written);
+      this.foldIntoGrid(est);
       this.reacquire = false;
     }
   }
@@ -57,12 +75,25 @@ export class DetectionDriver {
     if (++this.statusCount % ESTIMATE_EVERY_N_STATUS === 0) {
       const est = this.inducer.estimate();
       if (est) {
-        this.grid.updateFromDetection(est, written);
+        this.foldIntoGrid(est);
         this.onEstimate?.(est);
       }
     }
     // Phrase/downbeat ~ every 2 s (cheap; reads the per-beat band energy).
     if (this.statusCount % (ESTIMATE_EVERY_N_STATUS * 2) === 0) this.updatePhrase(written);
+  }
+
+  /** Estimate → tracker (exact period, smooth phase) → grid. */
+  private foldIntoGrid(est: TempoEstimate): void {
+    const out = this.tracker.observe(
+      {
+        periodFrames: est.periodFrames ?? (60 * (this.sampleRate / ONSET_HOP)) / est.bpm,
+        anchorFrame: est.anchorFrame,
+        confidence: est.confidence,
+      },
+      this.history,
+    );
+    this.grid.updateFromTracker(out);
   }
 
   /** Sample low-band energy per beat over the recent track and detect the

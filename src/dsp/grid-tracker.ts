@@ -1,0 +1,387 @@
+// Pure TS constant-tempo grid tracker — no Web Audio types.
+//
+// Input: one beat observation per tempo estimate (~1 Hz) from the TempoInducer, plus a read-only view of the
+// recent onset envelope. Output: a beat period + phase that move only by small, smooth corrections.
+//
+// Two ideas replace "round the BPM, freeze it, snap the phase when it drifts":
+//  1. Exact period by repetition: self-similarity of the onset envelope at whole-beat lags (8, 16, 32, 64
+//     beats). The period error divides by the lag in beats, so a 12 s inducer window that is good to ~0.1 %
+//     becomes good to ~0.01 % after a few bars.
+//  2. Phase as a robust average: the anchors of the last observations, each projected onto the latest one
+//     with the current period, give the beat phase; outliers (a fill, an octave flip) fall outside the
+//     inlier band and are ignored, so the phase does not hop between estimates.
+//
+// Slice 1 scope: estimator + lock state. A confirmed tempo change is not detected yet; observations whose
+// period disagrees with the model are ignored (counted in `rejected`).
+
+export type TempoLock = 'searching' | 'locked';
+
+/** Estimates below this confidence do not enter the model (the grid only decays its confidence). */
+export const MIN_CONFIDENCE = 0.2;
+
+export interface BeatObservation {
+  /** Inducer period, fractional, in envelope frames. */
+  periodFrames: number;
+  /** Inducer beat phase: absolute fractional frame of a recent beat. */
+  anchorFrame: number;
+  /** 0..1. */
+  confidence: number;
+}
+
+export interface TrackerOutput {
+  lock: TempoLock;
+  periodFrames: number | null;
+  anchorFrame: number | null;
+  /** True on the one update where a confirmed change re-locked the model (never in slice 1). */
+  relocked: boolean;
+  /** Spread (std) of the last refined periods, frames: an empirical repeatability, not a formal standard error
+   *  (name kept from the plan's L3 signature). Drives "locked"; null until enough refinements. */
+  periodStdErr: number | null;
+  /** Confidence of the observation that produced this output (the grid decays on low values). */
+  confidence: number;
+}
+
+/** Read-only view of recent onset envelope frames (absolute frame indexing). */
+export interface EnvelopeView {
+  /** Highest absolute frame held, or -1 when empty. */
+  readonly lastFrame: number;
+  /** Oldest absolute frame still held, or -1 when empty. */
+  readonly firstFrame: number;
+  /** Frames `fromFrame..toFrame` inclusive, or null when any of them is not held. */
+  read(fromFrame: number, toFrame: number): Float32Array | null;
+}
+
+/** Ring of the most recent onset envelope frames, addressed by absolute frame index. */
+export class EnvelopeHistory implements EnvelopeView {
+  private readonly buf: Float32Array;
+  private last = -1;
+  private first = -1;
+
+  constructor(readonly capacity: number) {
+    this.buf = new Float32Array(Math.max(1, Math.floor(capacity)));
+  }
+
+  get lastFrame(): number {
+    return this.last;
+  }
+
+  get firstFrame(): number {
+    return this.last < 0 ? -1 : Math.max(this.first, this.last - this.buf.length + 1);
+  }
+
+  /** Append frames starting at `firstFrame`. A forward gap is zero-filled; a replay overwrites. */
+  push(firstFrame: number, values: ArrayLike<number>): void {
+    const n = values.length;
+    if (!n || !Number.isFinite(firstFrame)) return;
+    const f = Math.floor(firstFrame);
+    if (f < 0) return;
+    const cap = this.buf.length;
+    const end = f + n - 1;
+    if (this.last >= 0 && end < this.last - cap + 1) return; // older than the ring: drop
+    if (this.last >= 0 && f > this.last + 1) {
+      for (let g = Math.max(this.last + 1, f - cap); g < f; g++) this.buf[g % cap] = 0;
+    }
+    for (let i = 0; i < n; i++) {
+      const v = values[i] as number;
+      this.buf[(f + i) % cap] = Number.isFinite(v) ? v : 0;
+    }
+    if (this.first < 0) this.first = f;
+    if (end > this.last) this.last = end;
+  }
+
+  read(fromFrame: number, toFrame: number): Float32Array | null {
+    const from = Math.ceil(fromFrame);
+    const to = Math.floor(toFrame);
+    if (this.last < 0 || to < from || to > this.last || from < this.firstFrame) return null;
+    const cap = this.buf.length;
+    const out = new Float32Array(to - from + 1);
+    for (let i = 0; i < out.length; i++) out[i] = this.buf[(from + i) % cap]!;
+    return out;
+  }
+
+  reset(): void {
+    this.last = -1;
+    this.first = -1;
+  }
+}
+
+/** Onset envelope a tracker's history should hold, seconds: enough for the longest refinement lag at slow
+ *  tempos plus its correlation window. */
+export const ENVELOPE_HISTORY_SECONDS = 120;
+
+/** Lags (in beats) the period refinement correlates at, ascending: each stage narrows the search for the next. */
+export const REFINE_SPAN_BEATS: readonly number[] = [8, 16, 32, 64, 128];
+
+/** Smallest correlation window, in beats: fewer and the self-similarity peak is not trustworthy. */
+const MIN_WINDOW_BEATS = 16;
+/** Longest correlation window, in beats (cost cap). */
+const MAX_WINDOW_BEATS = 48;
+/** Candidate lag spacing, frames. */
+const LAG_STEP = 0.25;
+
+/**
+ * Period refined by self-similarity at whole-beat lags: for each lag L (beats) find the fractional lag ℓ
+ * near L·period where the envelope best matches itself, and read the period as ℓ/L. Stages run in ascending
+ * L, each searching around the previous result; a stage that lacks history or finds no interior peak ends
+ * the chain. `null` when not even the first stage ran.
+ */
+export function refinePeriod(
+  env: EnvelopeView,
+  periodFrames: number,
+  spanBeats: readonly number[] = REFINE_SPAN_BEATS,
+): { periodFrames: number; quality: number; lagBeats: number } | null {
+  if (!(periodFrames > 1) || !Number.isFinite(periodFrames)) return null;
+  const end = env.lastFrame;
+  if (end < 0) return null;
+  const avail = end - env.firstFrame + 1;
+  let p = periodFrames;
+  let prevL = 0;
+  let result: { periodFrames: number; quality: number; lagBeats: number } | null = null;
+
+  for (const L of spanBeats) {
+    const center = L * p;
+    // Search radius: how far the lag may be off given how well the period is known so far.
+    const r = prevL ? Math.max(0.75, (0.6 * L) / prevL) : Math.max(1, 0.2 * L);
+    const lagMax = center + r;
+    const win = Math.min(Math.floor(MAX_WINDOW_BEATS * p), avail - Math.ceil(lagMax) - 2);
+    if (win < MIN_WINDOW_BEATS * p) break;
+
+    const seg = env.read(end - win - Math.ceil(lagMax) - 1, end);
+    if (!seg) break;
+    const base = end - win - Math.ceil(lagMax) - 1;
+    let mean = 0;
+    for (let i = 0; i < seg.length; i++) mean += seg[i]!;
+    mean /= seg.length;
+
+    const nCand = Math.floor((2 * r) / LAG_STEP) + 1;
+    const corr = new Float64Array(nCand);
+    let best = -1;
+    let bestVal = -Infinity;
+    for (let c = 0; c < nCand; c++) {
+      const lag = center - r + c * LAG_STEP;
+      let ab = 0;
+      let aa = 0;
+      let bb = 0;
+      for (let t = end - win + 1; t <= end; t++) {
+        const a = seg[t - base]! - mean;
+        const u = t - lag;
+        const i0 = Math.floor(u);
+        const fr = u - i0;
+        const b = seg[i0 - base]! * (1 - fr) + seg[i0 + 1 - base]! * fr - mean;
+        ab += a * b;
+        aa += a * a;
+        bb += b * b;
+      }
+      const v = aa > 1e-12 && bb > 1e-12 ? ab / Math.sqrt(aa * bb) : 0;
+      corr[c] = v;
+      if (v > bestVal) {
+        bestVal = v;
+        best = c;
+      }
+    }
+    if (best <= 0 || best >= nCand - 1 || bestVal <= 0) break; // no interior peak: this lag is not trustworthy
+    const y0 = corr[best - 1]!;
+    const y1 = corr[best]!;
+    const y2 = corr[best + 1]!;
+    const denom = y0 - 2 * y1 + y2;
+    const shift = denom < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / denom)) : 0;
+    const lag = center - r + (best + shift) * LAG_STEP;
+    p = lag / L;
+    prevL = L;
+    result = { periodFrames: p, quality: y1, lagBeats: L };
+  }
+  return result;
+}
+
+export interface GridTrackerConfig {
+  /** Observations kept for the phase average. */
+  windowObservations: number;
+  /** Observations whose period differs from the model by more than this fraction are ignored. */
+  periodRejectFrac: number;
+  /** Refinements below this self-similarity are ignored. */
+  minRefineQuality: number;
+  /** A refinement more than this fraction away from the period it started from is ignored. */
+  maxRefineJumpFrac: number;
+  /** Refinements kept for the period average and the lock test. */
+  refineWindow: number;
+  /** Locked needs this many refinements … */
+  lockMinRefines: number;
+  /** … at least this lag long (beats) … */
+  lockMinLagBeats: number;
+  /** … repeating to within this fraction of the period (std / period). */
+  lockRelStd: number;
+  /** Anchors this close to the median phase (seconds) take part in the phase average. */
+  inlierSeconds: number;
+}
+
+export const DEFAULT_TRACKER_CONFIG: GridTrackerConfig = {
+  windowObservations: 48,
+  periodRejectFrac: 0.04,
+  minRefineQuality: 0.1,
+  maxRefineJumpFrac: 0.01,
+  refineWindow: 8,
+  lockMinRefines: 5,
+  lockMinLagBeats: 16,
+  lockRelStd: 3e-4,
+  inlierSeconds: 0.03,
+};
+
+interface Anchor {
+  frame: number;
+  w: number;
+}
+
+export class GridTracker {
+  private readonly cfg: GridTrackerConfig;
+  private period: number | null = null;
+  private origin: number | null = null;
+  private anchor: number | null = null;
+  private lock: TempoLock = 'searching';
+  private readonly anchors: Anchor[] = [];
+  private readonly obsPeriods: number[] = [];
+  private readonly refined: { p: number; w: number }[] = [];
+  private lastLag = 0;
+  private stdErr: number | null = null;
+  /** Observations ignored: non-finite input, or a period far from the model. Diagnostics. */
+  ignored = 0;
+  rejected = 0;
+
+  constructor(readonly frameRate: number, cfg: Partial<GridTrackerConfig> = {}) {
+    this.cfg = { ...DEFAULT_TRACKER_CONFIG, ...cfg };
+  }
+
+  observe(obs: BeatObservation, env: EnvelopeView): TrackerOutput {
+    const { periodFrames: P, anchorFrame: A, confidence: C } = obs;
+    if (!Number.isFinite(P) || !Number.isFinite(A) || !Number.isFinite(C) || P <= 1) {
+      this.ignored++;
+      return this.output(Number.isFinite(C) ? C : 0);
+    }
+    if (C < MIN_CONFIDENCE) return this.output(C);
+    if (this.period !== null && Math.abs(P / this.period - 1) > this.cfg.periodRejectFrac) {
+      this.rejected++;
+      return this.output(C);
+    }
+
+    push(this.obsPeriods, P, this.cfg.refineWindow);
+    if (this.period === null) {
+      this.period = mean(this.obsPeriods);
+      this.origin = A;
+    }
+
+    // Period: refine around the current model, then average the recent refinements (long lags weigh more).
+    const seed = this.period;
+    const ref = refinePeriod(env, seed);
+    if (ref && ref.quality >= this.cfg.minRefineQuality && Math.abs(ref.periodFrames / seed - 1) <= this.cfg.maxRefineJumpFrac) {
+      push(this.refined, { p: ref.periodFrames, w: ref.lagBeats * ref.quality }, this.cfg.refineWindow);
+      this.lastLag = ref.lagBeats;
+    }
+    if (this.refined.length) {
+      let sw = 0;
+      let sp = 0;
+      for (const r of this.refined) {
+        sw += r.w;
+        sp += r.w * r.p;
+      }
+      this.period = sp / sw;
+    } else {
+      this.period = mean(this.obsPeriods);
+    }
+    const period = this.period;
+
+    // Phase: project every stored anchor onto the current model's beat nearest the newest observation, take
+    // the circular centre of those offsets (so a cluster near ±period/2 is not split by the wrap), then the
+    // weighted mean of the inliers around their median. No inliers → keep the model's phase.
+    push(this.anchors, { frame: A, w: C }, this.cfg.windowObservations);
+    const phaseRef = this.anchor === null ? A : this.anchor + Math.round((A - this.anchor) / period) * period;
+    const raw = this.anchors.map((a) => wrap(a.frame - phaseRef, period));
+    let cx = 0;
+    let cy = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const th = (2 * Math.PI * raw[i]!) / period;
+      cx += this.anchors[i]!.w * Math.cos(th);
+      cy += this.anchors[i]!.w * Math.sin(th);
+    }
+    const centre = cx * cx + cy * cy > 1e-12 ? (Math.atan2(cy, cx) * period) / (2 * Math.PI) : 0;
+    const offs = raw.map((o) => centre + wrap(o - centre, period));
+    const med = median(offs);
+    const tol = this.cfg.inlierSeconds * this.frameRate;
+    let sw = 0;
+    let so = 0;
+    for (let i = 0; i < offs.length; i++) {
+      if (Math.abs(offs[i]! - med) > tol) continue;
+      sw += this.anchors[i]!.w;
+      so += this.anchors[i]!.w * offs[i]!;
+    }
+    const latestModel = phaseRef + (sw > 0 ? so / sw : 0);
+    // Express it on the lattice of the first observation so the beat identity (and with it the
+    // downbeat offset) does not slide as time passes.
+    const kRef = Math.round((latestModel - this.origin!) / period);
+    this.anchor = latestModel - kRef * period;
+
+    this.stdErr = this.refined.length >= 3 ? std(this.refined.map((r) => r.p)) : null;
+    if (
+      this.lock === 'searching' &&
+      this.refined.length >= this.cfg.lockMinRefines &&
+      this.lastLag >= this.cfg.lockMinLagBeats &&
+      this.stdErr !== null &&
+      this.stdErr / period <= this.cfg.lockRelStd
+    ) {
+      this.lock = 'locked';
+    }
+    return this.output(C);
+  }
+
+  reset(): void {
+    this.period = null;
+    this.origin = null;
+    this.anchor = null;
+    this.lock = 'searching';
+    this.anchors.length = 0;
+    this.obsPeriods.length = 0;
+    this.refined.length = 0;
+    this.lastLag = 0;
+    this.stdErr = null;
+    this.ignored = 0;
+    this.rejected = 0;
+  }
+
+  private output(confidence: number): TrackerOutput {
+    return {
+      lock: this.lock,
+      periodFrames: this.period,
+      anchorFrame: this.anchor,
+      relocked: false,
+      periodStdErr: this.stdErr,
+      confidence,
+    };
+  }
+}
+
+function push<T>(arr: T[], v: T, max: number): void {
+  arr.push(v);
+  if (arr.length > max) arr.shift();
+}
+
+function mean(xs: number[]): number {
+  let s = 0;
+  for (const x of xs) s += x;
+  return s / xs.length;
+}
+
+function std(xs: number[]): number {
+  const m = mean(xs);
+  let s = 0;
+  for (const x of xs) s += (x - m) * (x - m);
+  return Math.sqrt(s / xs.length);
+}
+
+function median(xs: number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const h = s.length >> 1;
+  return s.length % 2 ? s[h]! : (s[h - 1]! + s[h]!) / 2;
+}
+
+/** `x` wrapped into [-period/2, period/2). */
+function wrap(x: number, period: number): number {
+  return x - Math.round(x / period) * period;
+}

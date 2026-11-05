@@ -39,6 +39,13 @@
   const syncEngaged = $derived(bridge.sync.engaged[deck]);
   const rateShifted = $derived(effectiveBpm !== null && (syncEngaged || Math.abs(t.actualRate - 1) > 1e-3));
 
+  // Searching auto tempo: a rough whole number, dimmed. Locked auto tempo and tapped tempo: the exact value.
+  // Typed / ± tempo is a whole number already.
+  const searching = $derived(grid.source === 'auto' && grid.tempoLock === 'searching');
+  const exact = $derived(grid.bpm !== null && !searching && !Number.isInteger(grid.bpm));
+  const fmt = (v: number): string => (exact ? v.toFixed(2) : String(Math.round(v)));
+  const bpmText = $derived(grid.bpm === null ? '—' : fmt(grid.bpm));
+
   const confColor = $derived(
     grid.source === 'manual' ? '#facc15' : grid.confidence > 0.5 ? '#4ade80' : grid.confidence > 0.2 ? '#f59e0b' : '#6b7088',
   );
@@ -62,12 +69,17 @@
     />
   {:else}
     <button class="mini bpm-dec" onclick={() => bridge.incrementBpm(deck, -1)} disabled={grid.bpm === null} title="BPM −1">−</button>
-    <button class="value" ondblclick={startEdit} title="Detected BPM — double-click to set manually">
-      {grid.bpm != null ? Math.round(grid.bpm) : '—'}
+    <button
+      class="value"
+      class:searching
+      ondblclick={startEdit}
+      title={searching ? 'Finding the exact tempo — double-click to set manually' : 'Detected BPM — double-click to set manually'}
+    >
+      {bpmText}
     </button>
     <button class="mini bpm-inc" onclick={() => bridge.incrementBpm(deck, +1)} disabled={grid.bpm === null} title="BPM +1">+</button>
     {#if rateShifted}
-      <span class="current" title="Current playing tempo (detected × rate)">→ {Math.round(effectiveBpm!)}</span>
+      <span class="current" title="Current playing tempo (detected × rate)">→ {fmt(effectiveBpm!)}</span>
     {/if}
   {/if}
   <span class="conf" style="background:{confColor}" title="Grid confidence ({grid.source})"></span>
@@ -110,6 +122,9 @@
     padding: 0;
     min-width: 48px;
     text-align: right;
+  }
+  .value.searching {
+    opacity: 0.5;
   }
   .bpm-edit {
     width: 54px;

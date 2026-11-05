@@ -7,6 +7,9 @@
 
 export interface TempoEstimate {
   bpm: number;
+  /** The same tempo as a fractional period in envelope frames (exact, not derived from a rounded bpm).
+   *  Optional so hand-built estimates (tests) stay valid; consumers fall back to 60·frameRate/bpm. */
+  periodFrames?: number;
   /** Absolute frame index (fractional) of a recent beat. */
   anchorFrame: number;
   /** 0..1 — gate grid updates on this. */
@@ -75,6 +78,17 @@ export class TempoInducer {
     }
     const excess = this.window.length - this.windowLen;
     if (excess > 0) this.window.splice(0, excess);
+  }
+
+  /** Forget everything heard so far (a new track on the deck): the next estimate needs a fresh window. */
+  reset(): void {
+    this.window.length = 0;
+    this.lastFrame = -1;
+    this.framesSinceOnset = 0;
+    this.inGap = false;
+    this.gapEnded = false;
+    this.fluxRef = 0;
+    this.lastBpm = 0;
   }
 
   /** True once after a rhythmical gap ends (clears the flag). Lets the caller
@@ -202,6 +216,7 @@ export class TempoInducer {
     if (confidence >= 0.2) this.lastBpm = bpm; // remember a trusted tempo for fast re-lock
     return {
       bpm,
+      periodFrames: period,
       anchorFrame: this.lastFrame - offset,
       confidence,
       altBpm: altLag > 0 ? (60 * this.frameRate) / altLag : 0,

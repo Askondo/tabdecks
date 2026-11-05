@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { BeatGrid } from '../../src/audio/beatgrid';
+import type { TempoLock, TrackerOutput } from '../../src/dsp/grid-tracker';
+import { ONSET_HOP, ONSET_LATENCY_S } from '../../src/dsp/onset-detect';
 
 const SR = 48000;
+const FPS = SR / ONSET_HOP;
 
 function manualGrid(bpm = 120, anchor = 1000): BeatGrid {
   const g = new BeatGrid(SR);
   g.setManualBpm(bpm, anchor);
   return g;
+}
+
+/** A tracker output for a tempo in BPM (the tracker speaks periods in onset frames). */
+function out(bpm: number, anchorFrame: number, confidence = 0.8, lock: TempoLock = 'searching'): TrackerOutput {
+  return { lock, periodFrames: (60 * FPS) / bpm, anchorFrame, relocked: false, periodStdErr: null, confidence };
 }
 
 describe('BeatGrid math', () => {
@@ -55,6 +63,16 @@ describe('BeatGrid tap + nudge + modes', () => {
     expect(g.state.confidence).toBe(1);
   });
 
+  it('tap is exact, typed and ± BPM are whole numbers', () => {
+    const g = new BeatGrid(SR);
+    const period = (60 / 127.53) * SR;
+    g.tap(0);
+    g.tap(period);
+    expect(g.state.bpm).toBeCloseTo(127.53, 6); // not 128
+    g.setManualBpm(127.53); // typed
+    expect(g.state.bpm).toBe(128);
+  });
+
   it('stale taps are discarded (3 s window)', () => {
     const g = new BeatGrid(SR);
     g.tap(0);
@@ -70,94 +88,174 @@ describe('BeatGrid tap + nudge + modes', () => {
     expect(g.state.anchor).toBe(1000 - 480);
   });
 
-  it('manual mode ignores detections; clearManual re-enables auto', () => {
+  it('manual mode ignores the tracker; clearManual re-enables auto', () => {
     const g = manualGrid(120, 0);
-    g.updateFromDetection({ bpm: 174, anchorFrame: 100, confidence: 0.9 }, 0);
+    g.updateFromTracker(out(174, 100, 0.9));
     expect(g.state.bpm).toBe(120);
     g.clearManual();
-    // clearManual resets to fresh auto → the next confident estimate first-locks.
-    g.updateFromDetection({ bpm: 174, anchorFrame: 100, confidence: 0.9 }, 0);
-    expect(g.state.bpm).toBeCloseTo(174, 5);
+    // clearManual resets to fresh auto → the next confident output is adopted immediately.
+    g.updateFromTracker(out(174, 100, 0.9));
+    expect(g.state.bpm).toBeCloseTo(174, 6);
     expect(g.state.source).toBe('auto');
   });
 
-  it('auto smoothing: small phase drift keeps the old anchor', () => {
+  it('low-confidence output decays confidence but keeps the grid', () => {
     const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
-    const anchor1 = g.state.anchor!;
-    // Same tempo, phase off by ~10 ms (< 30 ms threshold) → anchor unchanged.
-    const driftFrames = 1000 + (0.01 * SR) / 512;
-    g.updateFromDetection({ bpm: 120, anchorFrame: driftFrames, confidence: 0.8 }, SR);
-    expect(g.state.anchor).toBe(anchor1);
-  });
-
-  it('low-confidence estimates decay confidence but keep the grid', () => {
-    const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
-    g.updateFromDetection({ bpm: 90, anchorFrame: 5, confidence: 0.05 }, SR);
-    expect(g.state.bpm).toBeCloseTo(120, 5);
+    g.updateFromTracker(out(120, 1000, 0.8));
+    g.updateFromTracker(out(90, 5, 0.05));
+    expect(g.state.bpm).toBeCloseTo(120, 6);
     expect(g.state.confidence).toBeLessThan(0.8);
   });
 });
 
-describe('BeatGrid BPM lock', () => {
+describe('BeatGrid tracker mapping', () => {
+  it('updateFromTracker maps anchorFrame to anchorFrame·ONSET_HOP + ONSET_HOP/2 − ONSET_LATENCY_S·sr', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(125, 1000));
+    expect(g.state.anchor).toBeCloseTo(1000 * ONSET_HOP + ONSET_HOP / 2 - ONSET_LATENCY_S * SR, 9);
+  });
+
+  it('adopts an exact BPM: never rounded', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(127.53, 1000));
+    expect(g.state.bpm).toBeCloseTo(127.53, 9);
+    expect(g.beatSamples).toBeCloseTo((60 / 127.53) * SR, 6);
+  });
+
+  it('follows each new tracker output (the tracker, not the grid, is the smoother)', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000, 0.8, 'searching'));
+    expect(g.state.tempoLock).toBe('searching');
+    g.updateFromTracker(out(120.2, 1010, 0.8, 'locked'));
+    expect(g.state.bpm).toBeCloseTo(120.2, 9);
+    expect(g.state.tempoLock).toBe('locked');
+  });
+});
+
+describe('BeatGrid ever-locked flag', () => {
   function locked(bpm = 120): BeatGrid {
     const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm, anchorFrame: 1000, confidence: 0.8 }, 0);
+    g.updateFromTracker(out(bpm, 1000));
     return g;
   }
 
-  it('locks BPM on first detection and sets bpmIsLocked', () => {
-    const g = locked(120);
-    expect(g.state.bpm).toBe(120);
-    expect(g.bpmIsLocked).toBe(true);
+  it('is set on the first confident output', () => {
+    const g = new BeatGrid(SR);
+    expect(g.state.everLocked).toBe(false);
+    g.updateFromTracker(out(120, 1000, 0.1)); // too weak
+    expect(g.state.everLocked).toBe(false);
+    g.updateFromTracker(out(120, 1000, 0.8));
+    expect(g.state.everLocked).toBe(true);
   });
 
-  it('holds the locked tempo through divergent detections', () => {
-    const g = locked(120);
-    g.updateFromDetection({ bpm: 150, anchorFrame: 200, confidence: 0.8 }, 1 * SR);
-    g.updateFromDetection({ bpm: 150, anchorFrame: 300, confidence: 0.8 }, 2 * SR);
-    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 10 * SR);
-    expect(g.state.bpm).toBe(120);
-  });
-
-  it('re-locks to a new tempo after unlockBpmDetection()', () => {
+  it('re-adopts after unlockBpmDetection()', () => {
     const g = locked(120);
     g.unlockBpmDetection();
-    expect(g.bpmIsLocked).toBe(false);
+    expect(g.state.everLocked).toBe(false);
     expect(g.state.bpm).toBeNull();
-    g.updateFromDetection({ bpm: 150, anchorFrame: 400, confidence: 0.8 }, 1 * SR);
-    expect(g.state.bpm).toBe(150);
-    expect(g.bpmIsLocked).toBe(true);
+    g.updateFromTracker(out(150, 400));
+    expect(g.state.bpm).toBeCloseTo(150, 6);
+    expect(g.state.everLocked).toBe(true);
   });
 
-  it('clearManual resets bpmLocked so auto re-detects freely', () => {
+  it('everLocked survives a tracker re-lock (searching again) and a confidence dip, cleared by clearManual', () => {
     const g = locked(120);
+    g.updateFromTracker(out(120, 1010, 0.8, 'locked'));
+    g.updateFromTracker(out(124, 1500, 0.8, 'searching')); // tracker re-acquiring a changed tempo
+    expect(g.state.tempoLock).toBe('searching');
+    expect(g.state.everLocked).toBe(true);
+    g.updateFromTracker(out(124, 1500, 0.05)); // a dip right after
+    expect(g.state.everLocked).toBe(true);
     g.setManualBpm(130);
     g.clearManual();
-    expect(g.bpmIsLocked).toBe(false);
-    g.updateFromDetection({ bpm: 140, anchorFrame: 500, confidence: 0.8 }, 0);
-    expect(g.state.bpm).toBe(140);
-    expect(g.bpmIsLocked).toBe(true);
+    expect(g.state.everLocked).toBe(false);
+    expect(g.state.tempoLock).toBe('searching');
+    g.updateFromTracker(out(140, 500));
+    expect(g.state.bpm).toBeCloseTo(140, 6);
+    expect(g.state.everLocked).toBe(true);
+  });
+});
+
+describe('BeatGrid user offset', () => {
+  it('nudge in auto mode survives one tracker update and is reported separately', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000));
+    const detector = g.state.anchor!;
+    g.nudge(10);
+    expect(g.state.userOffsetSamples).toBeCloseTo(480, 9);
+    expect(g.state.anchor).toBeCloseTo(detector + 480, 9); // effective anchor = detector + offset
+    g.updateFromTracker(out(120, 1000)); // the tracker repeats its answer
+    expect(g.state.userOffsetSamples).toBeCloseTo(480, 9);
+    expect(g.state.anchor).toBeCloseTo(detector + 480, 9);
+    g.updateFromTracker(out(120, 1003)); // …and moves a little
+    expect(g.state.anchor).toBeCloseTo(detector + 3 * ONSET_HOP + 480, 9);
+  });
+
+  it('grid math uses the effective anchor', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000));
+    const a = g.state.anchor!;
+    g.nudge(5);
+    expect(g.sampleAtBeat(0)).toBeCloseTo(a + 240, 9);
+    expect(g.beatIndexAt(a + 240)).toBeCloseTo(0, 9);
+  });
+
+  it('manual mode: a nudge moves the manual anchor, the offset stays 0', () => {
+    const g = manualGrid(120, 1000);
+    g.nudge(10);
+    expect(g.state.userOffsetSamples).toBe(0);
+    expect(g.state.anchor).toBe(1480);
+  });
+
+  it('going manual keeps the effective anchor; clearManual clears the offset', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000));
+    g.nudge(10);
+    const eff = g.state.anchor!;
+    g.setManualBpm(121);
+    expect(g.state.anchor).toBeCloseTo(eff, 9);
+    g.clearManual();
+    expect(g.state.userOffsetSamples).toBe(0);
   });
 });
 
 describe('BeatGrid sync-hold', () => {
-  it('freezes anchor + BPM while held but still tracks confidence', () => {
+  it('sync-hold freezes the detector layer: anchor + BPM stay, confidence is still tracked', () => {
     const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
+    g.updateFromTracker(out(120, 1000));
     const anchor0 = g.state.anchor!;
     g.setSyncHold(true);
-    // A divergent detection with a large phase drift — would normally re-snap.
-    g.updateFromDetection({ bpm: 150, anchorFrame: 99999, confidence: 0.4 }, SR);
-    expect(g.state.bpm).toBe(120); // BPM frozen
+    g.updateFromTracker(out(150, 99999, 0.4, 'locked'));
+    expect(g.state.bpm).toBeCloseTo(120, 6); // BPM frozen
     expect(g.state.anchor).toBe(anchor0); // anchor frozen (no relay snap)
+    expect(g.state.tempoLock).toBe('searching'); // lock state frozen with it
     expect(g.state.confidence).toBeCloseTo(0.4, 5); // confidence still tracked
+  });
+
+  it('sync-hold freezes a searching grid too, and the refined grid applies after release', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120.4, 1000, 0.8, 'searching'));
+    g.setSyncHold(true);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    expect(g.state.bpm).toBeCloseTo(120.4, 6);
+    g.setSyncHold(false);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    expect(g.state.bpm).toBeCloseTo(120, 6);
+    expect(g.state.tempoLock).toBe('locked');
+  });
+
+  it('a nudge still applies while held (the user layer is not the detector layer)', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000));
+    g.setSyncHold(true);
+    const a = g.state.anchor!;
+    g.nudge(10);
+    expect(g.state.anchor).toBeCloseTo(a + 480, 9);
   });
 
   it('freezes phrase/downbeat while sync-held (bar reference must not jump)', () => {
     const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
+    g.updateFromTracker(out(120, 1000));
     g.setPhrase(1, 16);
     expect(g.state.downbeatOffset).toBe(1);
     g.setSyncHold(true);
@@ -169,17 +267,15 @@ describe('BeatGrid sync-hold', () => {
     expect(g.state.downbeatOffset).toBe(3);
   });
 
-  it('resumes phase correction after setSyncHold(false)', () => {
+  it('resumes following the tracker after setSyncHold(false)', () => {
     const g = new BeatGrid(SR);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 1000, confidence: 0.8 }, 0);
+    g.updateFromTracker(out(120, 1000));
     const anchor0 = g.state.anchor!;
     g.setSyncHold(true);
-    g.updateFromDetection({ bpm: 120, anchorFrame: 5000, confidence: 0.8 }, SR);
+    g.updateFromTracker(out(120, 5000));
     expect(g.state.anchor).toBe(anchor0); // still frozen while held
     g.setSyncHold(false);
-    // A clear >30 ms phase drift now moves the anchor again (~50 ms in frames).
-    const drift = 1000 + (0.05 * SR) / 512;
-    g.updateFromDetection({ bpm: 120, anchorFrame: drift, confidence: 0.8 }, 2 * SR);
+    g.updateFromTracker(out(120, 5000));
     expect(g.state.anchor).not.toBe(anchor0);
   });
 });
