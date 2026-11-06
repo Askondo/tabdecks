@@ -18,6 +18,20 @@
   const last = $derived<SyncDiag | null>(diag.length ? diag[diag.length - 1]! : null);
   const engaged = $derived(bridge.sync.engaged[slaveId]);
 
+  // The slave's detector knows something its frozen grid does not (the grid never moves under the loop).
+  // Both synced grids are frozen (the chased master too), so either deck can have something to tell.
+  function describe(h: string, who: string): string {
+    if (h === 'changed') return `${who}: tempo changed? release SYNC to follow it`;
+    if (h === 'refined') return `${who}: grid refined, re-SYNC to apply`;
+    return '';
+  }
+  const hintText = $derived(
+    [describe(last?.tempoHint ?? 'none', slaveId), describe(last?.masterTempoHint ?? 'none', String(bridge.sync.master))]
+      .filter(Boolean)
+      .join(' · '),
+  );
+  const hint = $derived(hintText ? 'on' : 'none');
+
   // Audible tempos (should converge once locked).
   const masterAudible = $derived(last ? last.ratio * last.deckBpm : null);
   const deckAudible = $derived(last ? last.deckBpm * last.actualRate : null);
@@ -122,7 +136,13 @@
 </script>
 
 <div class="scope">
-  <button class="toggle" class:on={open} onclick={() => (open = !open)} title="Sync diagnostics scope">
+  <button
+    class="toggle"
+    class:on={open}
+    class:hinted={hint !== 'none'}
+    onclick={() => (open = !open)}
+    title={hintText ? `Sync diagnostics scope: ${hintText}` : 'Sync diagnostics scope'}
+  >
     SCOPE
   </button>
 
@@ -138,6 +158,7 @@
       {:else if diag.length < 2}
         <div class="empty">Collecting…</div>
       {:else}
+        {#if hintText}<div class="hint" role="status">{hintText}</div>{/if}
         <div class="readout">
           <span>master <b>{fmtBpm(masterAudible)}</b></span>
           <span>deck <b>{fmtBpm(deckAudible)}</b></span>
@@ -148,7 +169,7 @@
 
         <div class="readout det">
           <span>detect <b>{det ? det.rawBpm.toFixed(1) : '—'}</b></span>
-          <span>grid <b>{det && det.gridBpm !== null ? det.gridBpm : '—'}</b></span>
+          <span>grid <b>{det && det.gridBpm !== null ? det.gridBpm.toFixed(2) : '—'}</b></span>
           <span class:warn={!!det && det.altBpm > 0 && det.altScore > 0.6 * (det.confidence || 1)}>
             alt <b>{det && det.altBpm > 0 ? det.altBpm.toFixed(1) : '—'}</b>
           </span>
@@ -217,6 +238,13 @@
     cursor: pointer;
   }
   .toggle.on { background: #4f7cff; border-color: #4f7cff; color: #fff; }
+  .toggle.hinted:not(.on) { border-color: #f59e0b; color: #f59e0b; }
+  .hint {
+    font-size: 10px;
+    font-weight: 700;
+    color: #f59e0b;
+    margin-bottom: 6px;
+  }
 
   .panel {
     position: absolute;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BeatGrid } from '../../src/audio/beatgrid';
+import { BeatGrid, REFINED_HINT_PHASE_S, REFINED_HINT_REL } from '../../src/audio/beatgrid';
 import type { TempoLock, TrackerOutput } from '../../src/dsp/grid-tracker';
 import { ONSET_HOP, ONSET_LATENCY_S } from '../../src/dsp/onset-detect';
 
@@ -13,8 +13,23 @@ function manualGrid(bpm = 120, anchor = 1000): BeatGrid {
 }
 
 /** A tracker output for a tempo in BPM (the tracker speaks periods in onset frames). */
-function out(bpm: number, anchorFrame: number, confidence = 0.8, lock: TempoLock = 'searching'): TrackerOutput {
-  return { lock, periodFrames: (60 * FPS) / bpm, anchorFrame, relocked: false, periodStdErr: null, confidence };
+function out(
+  bpm: number,
+  anchorFrame: number,
+  confidence = 0.8,
+  lock: TempoLock = 'searching',
+  extra: Partial<TrackerOutput> = {},
+): TrackerOutput {
+  return {
+    lock,
+    periodFrames: (60 * FPS) / bpm,
+    anchorFrame,
+    relocked: false,
+    changeSuspected: false,
+    periodStdErr: null,
+    confidence,
+    ...extra,
+  };
 }
 
 describe('BeatGrid math', () => {
@@ -277,5 +292,130 @@ describe('BeatGrid sync-hold', () => {
     g.setSyncHold(false);
     g.updateFromTracker(out(120, 5000));
     expect(g.state.anchor).not.toBe(anchor0);
+  });
+});
+
+describe('BeatGrid re-lock and tempo hint', () => {
+  it('user offset survives updates, cleared on re-lock', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000));
+    g.nudge(10);
+    const nudge = g.state.userOffsetSamples;
+    expect(nudge).toBeCloseTo(480, 6);
+
+    g.updateFromTracker(out(120, 1010, 0.8, 'locked')); // an ordinary update: the nudge stays
+    expect(g.state.userOffsetSamples).toBe(nudge);
+
+    g.updateFromTracker(out(124, 5000, 0.8, 'searching', { relocked: true })); // new material: the nudge is gone
+    expect(g.state.userOffsetSamples).toBe(0);
+    expect(g.state.anchor).toBeCloseTo(5000 * ONSET_HOP + ONSET_HOP / 2 - ONSET_LATENCY_S * SR, 6);
+    expect(g.state.bpm).toBeCloseTo(124, 6);
+    expect(g.state.tempoLock).toBe('searching');
+  });
+
+  it('a re-lock keeps everLocked: a confidence dip right after it still coasts', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    g.updateFromTracker(out(124, 5000, 0.8, 'searching', { relocked: true }));
+    expect(g.state.everLocked).toBe(true);
+  });
+
+  it('isSyncHeld follows setSyncHold', () => {
+    const g = new BeatGrid(SR);
+    expect(g.isSyncHeld).toBe(false);
+    g.setSyncHold(true);
+    expect(g.isSyncHeld).toBe(true);
+  });
+
+  it('held: a refined tempo raises the "refined" hint, a confirmed change raises "changed", the grid never moves', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120.4, 1000));
+    const frozen = g.state;
+    g.setSyncHold(true);
+    expect(g.state.tempoHint).toBe('none');
+
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked')); // 0.33 % off the frozen grid: audible in a loop
+    expect(g.state.tempoHint).toBe('refined');
+
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked', { changeSuspected: true }));
+    expect(g.state.tempoHint).toBe('changed'); // a change outranks a refinement
+
+    expect(g.state.bpm).toBe(frozen.bpm);
+    expect(g.state.anchor).toBe(frozen.anchor);
+    expect(g.state.tempoLock).toBe('searching');
+  });
+
+  it('held: a tempo that differs by less than the hint threshold raises no hint', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000));
+    g.setSyncHold(true);
+    g.updateFromTracker(out(120 * (1 + REFINED_HINT_REL / 2), 1000, 0.8, 'locked'));
+    expect(g.state.tempoHint).toBe('none');
+  });
+
+  it('release clears the hint and applies the waiting grid at once (a quick re-SYNC syncs on it)', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120.4, 1000));
+    g.setSyncHold(true);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    expect(g.state.tempoHint).toBe('refined');
+    expect(g.state.bpm).toBeCloseTo(120.4, 6);
+
+    let changes = 0;
+    g.onChange = () => changes++;
+    g.setSyncHold(false);
+    expect(g.state.tempoHint).toBe('none');
+    expect(changes).toBeGreaterThanOrEqual(1); // listeners (the UI) hear it
+    expect(g.state.bpm).toBeCloseTo(120, 6); // no estimate needed in between
+    expect(g.state.tempoLock).toBe('locked');
+
+    g.setSyncHold(true); // re-SYNC on the refined grid: nothing left to tell
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    expect(g.state.tempoHint).toBe('none');
+  });
+
+  it('held: a phase that moved by more than the hint threshold at the same tempo raises "refined"', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    g.setSyncHold(true);
+    const ms = (m: number) => (m / 1000) * FPS; // ms → onset frames
+    g.updateFromTracker(out(120, 1000 + ms(REFINED_HINT_PHASE_S * 1000 * 0.5), 0.8, 'locked'));
+    expect(g.state.tempoHint).toBe('none'); // half the threshold: inaudible
+    g.updateFromTracker(out(120, 1000 + ms(80), 0.8, 'locked')); // the tracker followed a seek: 80 ms later
+    expect(g.state.tempoHint).toBe('refined');
+    g.updateFromTracker(out(120, 1000 + (60 / 120) * FPS * 3, 0.8, 'locked')); // whole beats later: same phase
+    expect(g.state.tempoHint).toBe('none');
+  });
+
+  it('a re-lock clears the bar "1" (it belonged to the old lattice)', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    g.setPhrase(2, 16);
+    g.updateFromTracker(out(121, 1200, 0.8, 'locked')); // an ordinary update keeps it
+    expect(g.state.downbeatOffset).toBe(2);
+    g.updateFromTracker(out(128, 5000, 0.8, 'searching', { relocked: true }));
+    expect(g.state.downbeatOffset).toBeNull();
+    expect(g.state.phraseBars).toBeNull();
+  });
+
+  it('clearManual drops a waiting grid: releasing the hold afterwards does not bring the old tempo back', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked'));
+    g.setSyncHold(true);
+    g.updateFromTracker(out(121, 1000, 0.8, 'locked')); // waiting
+    g.clearManual(); // AUTO pressed while synced
+    g.setSyncHold(false);
+    expect(g.state.bpm).toBeNull();
+  });
+
+  it('clearManual and a typed BPM clear any hint', () => {
+    const g = new BeatGrid(SR);
+    g.updateFromTracker(out(120.4, 1000));
+    g.setSyncHold(true);
+    g.updateFromTracker(out(120, 1000, 0.8, 'locked', { changeSuspected: true }));
+    g.setManualBpm(121);
+    expect(g.state.tempoHint).toBe('none');
+    g.clearManual();
+    expect(g.state.tempoHint).toBe('none');
   });
 });

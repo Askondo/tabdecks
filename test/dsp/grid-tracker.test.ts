@@ -4,8 +4,11 @@ import {
   EnvelopeHistory,
   GridTracker,
   refinePeriod,
+  type BeatObservation,
+  type GridTrackerConfig,
   type TrackerOutput,
 } from '../../src/dsp/grid-tracker';
+import { TempoInducer } from '../../src/dsp/tempo-induction';
 
 const FPS = 48000 / 512; // onset envelope frame rate at 48 kHz
 const MS_PER_FRAME = 1000 / FPS;
@@ -41,6 +44,8 @@ interface RunOptions {
   anchorNoise?: number;
   envJitter?: number;
   seed?: number;
+  /** Rewrite the observation made at second `sec` (an outlier, an octave flip, …). */
+  perturb?: (sec: number, obs: BeatObservation) => BeatObservation;
 }
 
 /** Feed an envelope second by second and observe once per second, as the DetectionDriver does. */
@@ -59,16 +64,12 @@ function run(opts: RunOptions): { outs: TrackerOutput[]; tracker: GridTracker; h
     if (sec < 4) continue; // the inducer needs a few seconds before its first estimate
     // The newest true beat at or before the live edge, with the inducer's phase error.
     const newest = 20.3 + Math.floor((upTo - 20.3) / opts.period) * opts.period;
-    outs.push(
-      tracker.observe(
-        {
-          periodFrames: opts.period + (opts.periodNoise ?? 0.1) * r(),
-          anchorFrame: newest + (opts.anchorNoise ?? 1) * r(),
-          confidence: 0.8,
-        },
-        hist,
-      ),
-    );
+    const obs: BeatObservation = {
+      periodFrames: opts.period + (opts.periodNoise ?? 0.1) * r(),
+      anchorFrame: newest + (opts.anchorNoise ?? 1) * r(),
+      confidence: 0.8,
+    };
+    outs.push(tracker.observe(opts.perturb ? opts.perturb(sec, obs) : obs, hist));
   }
   return { outs, tracker, hist };
 }
@@ -137,7 +138,7 @@ describe('grid-tracker', () => {
   it('reset forgets the tempo: a new tempo is adopted afterwards', () => {
     const { tracker, hist } = run({ period: (60 * FPS) / 124, seconds: 40 });
     const p140 = (60 * FPS) / 140;
-    // Without a reset a 13 % different tempo is ignored (no change test in slice 1)…
+    // Without a reset one 13 % different observation is not a change (a single outlier never re-locks)…
     expect(tracker.observe({ periodFrames: p140, anchorFrame: 4000, confidence: 0.9 }, hist).periodFrames).not.toBeCloseTo(p140, 1);
     tracker.reset();
     hist.reset();
@@ -171,6 +172,253 @@ describe('grid-tracker', () => {
     expect(t.observe({ periodFrames: NaN, anchorFrame: 5, confidence: 0.9 }, hist).periodFrames).toBeNull();
     expect(t.ignored).toBe(1);
     expect(t.observe({ periodFrames: 44, anchorFrame: 5, confidence: 0.05 }, hist).periodFrames).toBeNull();
+  });
+});
+
+/** Kick envelope in segments: each beats at `t0 + k·period` until the next segment starts. */
+function segmentEnvelope(segs: { t0: number; period: number }[], frames: number, jitter: number, seed: number): Float32Array {
+  const env = new Float32Array(frames);
+  const r = rng(seed);
+  segs.forEach((seg, si) => {
+    const end = si + 1 < segs.length ? segs[si + 1]!.t0 : frames;
+    for (let k = 0; ; k++) {
+      const nominal = seg.t0 + k * seg.period;
+      const t = nominal + jitter * r();
+      if (nominal >= end || Math.floor(t) + 1 >= frames) break;
+      const i = Math.floor(t);
+      const fr = t - i;
+      const gain = k % 4 === 0 ? 1 : 0.7;
+      env[i]! += gain * (1 - fr);
+      env[i + 1]! += gain * fr;
+    }
+  });
+  return env;
+}
+
+/** The real chain: envelope → TempoInducer (12 s window, ~1 estimate per second) → GridTracker. */
+function runChain(env: Float32Array, seconds: number, cfg: Partial<GridTrackerConfig> = {}): { sec: number; out: TrackerOutput }[] {
+  const hist = new EnvelopeHistory(Math.ceil(ENVELOPE_HISTORY_SECONDS * FPS));
+  const inducer = new TempoInducer(FPS);
+  const tracker = new GridTracker(FPS, cfg);
+  const outs: { sec: number; out: TrackerOutput }[] = [];
+  let fed = 0;
+  for (let sec = 1; sec <= seconds; sec++) {
+    const upTo = Math.min(env.length, Math.floor(sec * FPS));
+    const chunk = env.subarray(fed, upTo);
+    hist.push(fed, chunk);
+    inducer.addFrames(chunk, fed);
+    fed = upTo;
+    const est = inducer.estimate();
+    if (!est) continue;
+    outs.push({
+      sec,
+      out: tracker.observe(
+        { periodFrames: est.periodFrames ?? (60 * FPS) / est.bpm, anchorFrame: est.anchorFrame, confidence: est.confidence },
+        hist,
+      ),
+    });
+  }
+  return outs;
+}
+
+const periodOf = (bpm: number): number => (60 * FPS) / bpm;
+
+/** New material (another tempo, unrelated phase) appended to an existing history. Each call of the returned
+ *  function adds one second of it and observes once, as the driver would. */
+function newMaterial(tracker: GridTracker, hist: EnvelopeHistory, pNew: number): () => TrackerOutput {
+  const start = hist.lastFrame + 1;
+  const firstBeat = start + 7.3;
+  const env = segmentEnvelope([{ t0: 7.3, period: pNew }], Math.ceil(60 * FPS) + 5, 0.3, 11);
+  let fed = 0;
+  let sec = 0;
+  return () => {
+    sec++;
+    const upTo = Math.floor(sec * FPS);
+    hist.push(start + fed, env.subarray(fed, upTo));
+    fed = upTo;
+    const edge = start + upTo - 1;
+    const beat = firstBeat + Math.floor((edge - firstBeat) / pNew) * pNew;
+    return tracker.observe({ periodFrames: pNew, anchorFrame: beat, confidence: 0.8 }, hist);
+  };
+}
+
+describe('grid-tracker change test', () => {
+  it('tempo step re-locks once, within a bounded time (124 → 128 BPM)', () => {
+    const stepS = 40;
+    const p1 = periodOf(124);
+    const p2 = periodOf(128);
+    const env = segmentEnvelope([{ t0: 20.3, period: p1 }, { t0: stepS * FPS, period: p2 }], Math.ceil(110 * FPS), 0.3, 1);
+    const outs = runChain(env, 105);
+
+    const before = outs.filter((o) => o.sec < stepS - 2).at(-1)!.out;
+    expect(before.lock).toBe('locked'); // precondition: the first tempo was exact
+    expect(Math.abs(before.periodFrames! / p1 - 1)).toBeLessThan(2e-3);
+
+    const relocks = outs.filter((o) => o.out.relocked);
+    expect(relocks).toHaveLength(1);
+    expect(relocks[0]!.sec).toBeGreaterThan(stepS);
+    expect(relocks[0]!.sec).toBeLessThan(stepS + 50); // bounded: inducer window turnover + the longer run a locked model needs
+    const last = outs.at(-1)!.out;
+    expect(Math.abs(last.periodFrames! / p2 - 1)).toBeLessThan(5e-3);
+  });
+
+  it('needs a run: a searching model re-locks on the 6th coherent supported observation, a locked one on the 16th', () => {
+    for (const [seconds, lock, needed] of [[9, 'searching', 6], [60, 'locked', 16]] as const) {
+      const { tracker, hist, outs } = run({ period: periodOf(124), seconds, seed: 21 });
+      expect(outs.at(-1)!.lock).toBe(lock); // precondition
+      const feed = newMaterial(tracker, hist, periodOf(133));
+      let n = 0;
+      let at = 0;
+      while (n < 40 && !at) {
+        n++;
+        if (feed().relocked) at = n;
+      }
+      expect(at).toBe(needed);
+    }
+  });
+
+  it('a phase step at the same tempo (seek within the track) is not a re-lock: the phase window follows it', () => {
+    const p = periodOf(126);
+    const stepS = 40;
+    // After the step the beats sit 0.37 of a beat later: same tempo, different phase.
+    const newT0 = 20.3 + Math.ceil((stepS * FPS - 20.3) / p) * p + 0.37 * p;
+    const env = segmentEnvelope([{ t0: 20.3, period: p }, { t0: newT0, period: p }], Math.ceil(130 * FPS), 0.3, 2);
+    const onNewBeats = (o: TrackerOutput): boolean => {
+      const d = (o.anchorFrame! - newT0) / p;
+      return Math.abs(d - Math.round(d)) * p * MS_PER_FRAME < 25;
+    };
+    /** Seconds after the step until the grid sits on the new beats and stays there. */
+    const followDelay = (outs: { sec: number; out: TrackerOutput }[]): number => {
+      let i = outs.length;
+      while (i > 0 && onNewBeats(outs[i - 1]!.out)) i--;
+      return i < outs.length ? outs[i]!.sec - stepS : Infinity;
+    };
+
+    const outs = runChain(env, 125);
+    expect(outs.some((o) => o.out.relocked)).toBe(false);
+    expect(outs.some((o) => o.out.changeSuspected)).toBe(false);
+    // Bounded: the new cluster has to outweigh the old one in the observation window (about half a minute).
+    const delay = followDelay(outs);
+    expect(delay).toBeLessThan(35);
+    // Control: a stickier phase selection is measurably slower, so the bound above pins `phaseSwitchRatio`.
+    expect(followDelay(runChain(env, 125, { phaseSwitchRatio: 3 }))).toBeGreaterThanOrEqual(35);
+  });
+
+  it('steady music with isolated outliers never re-locks (octave flip, off-beat pick, garbage period)', () => {
+    const truth = periodOf(125);
+    const { outs, tracker } = run({
+      period: truth,
+      seconds: 100,
+      seed: 4,
+      perturb: (sec, obs) => {
+        if (sec === 30) return { ...obs, periodFrames: obs.periodFrames * 2 }; // octave flip
+        if (sec === 45) return { ...obs, anchorFrame: obs.anchorFrame + truth / 2 }; // off-beat pick
+        if (sec === 60) return { ...obs, periodFrames: obs.periodFrames * 1.3 };
+        // Two outliers in a row that disagree with each other: still not one coherent change.
+        if (sec === 75) return { ...obs, periodFrames: obs.periodFrames * 1.08 };
+        if (sec === 76) return { ...obs, periodFrames: obs.periodFrames * 0.93 };
+        return obs;
+      },
+    });
+    expect(outs.some((o) => o.relocked)).toBe(false);
+    expect(outs.some((o) => o.changeSuspected)).toBe(false);
+    expect(tracker.rejected).toBeGreaterThanOrEqual(4); // the four period outliers were seen and kept out of the model
+    expect(outs.at(-1)!.lock).toBe('locked');
+  });
+
+  it('the inducer reads a shifted phase for 20 s on a steady grid (another instrument): no re-lock, the phase stays', () => {
+    const truth = periodOf(125);
+    const { outs } = run({
+      period: truth,
+      seconds: 90,
+      seed: 12,
+      perturb: (sec, obs) => (sec >= 40 && sec < 60 ? { ...obs, anchorFrame: obs.anchorFrame + 0.3 * truth } : obs),
+    });
+    expect(outs.some((o) => o.relocked)).toBe(false);
+    expect(outs.some((o) => o.changeSuspected)).toBe(false);
+    const last = outs.at(-1)!;
+    expect(last.lock).toBe('locked');
+    const off = (last.anchorFrame! - 20.3) / truth;
+    expect(Math.abs(off - Math.round(off)) * truth * MS_PER_FRAME).toBeLessThan(5); // still on the true beats
+  });
+
+  it('a period run the envelope does not support never re-locks (the beats of the steady model still fit the kicks)', () => {
+    const truth = periodOf(125);
+    const { outs, tracker } = run({
+      period: truth,
+      seconds: 90,
+      seed: 13,
+      // A 4:3 reading of the same music for 25 s: a coherent run on its own beat lattice, long enough to be
+      // considered, but only every fourth of its beats meets a kick while the model's beats all do.
+      perturb: (sec, obs) => {
+        if (sec < 40 || sec >= 65) return obs;
+        const pRun = truth * 0.75;
+        return { periodFrames: pRun, anchorFrame: 20.3 + Math.floor((sec * FPS - 20.3) / pRun) * pRun, confidence: 0.8 };
+      },
+    });
+    expect(outs.some((o) => o.relocked)).toBe(false);
+    expect(tracker.unsupported).toBeGreaterThan(0); // the run was long enough; the envelope did not back it
+    expect(outs.at(-1)!.lock).toBe('locked');
+  });
+
+  it('a stretch of low-confidence junk (a breakdown) never re-locks', () => {
+    const truth = periodOf(125);
+    const { outs } = run({
+      period: truth,
+      seconds: 90,
+      seed: 6,
+      perturb: (sec, obs) =>
+        sec >= 40 && sec < 52
+          ? { periodFrames: obs.periodFrames * 1.7, anchorFrame: obs.anchorFrame + sec, confidence: 0.1 }
+          : obs,
+    });
+    expect(outs.some((o) => o.relocked)).toBe(false);
+    expect(outs.at(-1)!.lock).toBe('locked');
+  });
+
+  it('held: a confirmed change is only reported, the model does not move; released: it re-locks on the next observation', () => {
+    const truth = periodOf(124);
+    const { tracker, hist, outs } = run({ period: truth, seconds: 60, seed: 8 });
+    const last = outs.at(-1)!;
+    expect(last.lock).toBe('locked');
+    const modelBefore = last.periodFrames!;
+
+    tracker.setHold(true);
+    const pNew = periodOf(132);
+    const feed = newMaterial(tracker, hist, pNew);
+    let held: TrackerOutput | null = null;
+    for (let i = 0; i < 20; i++) {
+      held = feed();
+      expect(held.relocked).toBe(false);
+    }
+    expect(held!.changeSuspected).toBe(true);
+    expect(tracker.changeSuspected).toBe(true);
+    expect(held!.periodFrames).toBeCloseTo(modelBefore, 6); // the model did not move
+    expect(held!.lock).toBe('locked');
+
+    tracker.setHold(false);
+    const released = feed();
+    expect(released.relocked).toBe(true);
+    expect(released.changeSuspected).toBe(false);
+    expect(released.periodFrames).toBeCloseTo(pNew, 3);
+    expect(released.lock).toBe('searching'); // earns its lock again
+    expect(tracker.relocks).toBe(1);
+  });
+
+  it('held: the suspicion clears when the observations agree with the model again', () => {
+    const truth = periodOf(124);
+    const { tracker, hist, outs } = run({ period: truth, seconds: 60, seed: 8 });
+    const last = outs.at(-1)!;
+    tracker.setHold(true);
+    const pNew = periodOf(132);
+    const feed = newMaterial(tracker, hist, pNew);
+    for (let i = 0; i < 20; i++) feed();
+    expect(tracker.changeSuspected).toBe(true);
+    const back = tracker.observe({ periodFrames: truth, anchorFrame: last.anchorFrame! + 500 * truth, confidence: 0.8 }, hist);
+    expect(back.changeSuspected).toBe(false);
+    tracker.setHold(false);
+    const next = tracker.observe({ periodFrames: truth, anchorFrame: last.anchorFrame! + 502 * truth, confidence: 0.8 }, hist);
+    expect(next.relocked).toBe(false); // the earlier run was forgotten, nothing is waiting
   });
 });
 

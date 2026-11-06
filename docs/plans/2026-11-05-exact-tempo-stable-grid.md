@@ -3,7 +3,7 @@
 - **Tier:** High (why: changes the tempo and beat-phase estimates the grid hands to SYNC, the PLL, quantize
   and loops; sync-adjacent per CLAUDE.md. Expected to stay inside `src/dsp/` + `detection-driver.ts` +
   `beatgrid.ts`; L2 confirms no topology, worklet, message or settings change.)
-- **Status:** slice 1 done
+- **Status:** slice 2 done
 - **Serves:** vision Target Users 1 (live DJs with web sources); USP "Ableton Link tempo sync" and
   "Tempo warp" (both need an exact BPM; loops need it to not drift)
 - **OPEN.md entry:** yes
@@ -39,7 +39,7 @@ the closing numbers are taken on the held-out 30.
 
 | Metric | Baseline | Target |
 |---|---:|---:|
-| **Loop drift per 4-bar loop** (primary; ≈ BPM ±0.015 at 128) | median 0.1 ms, tail unreported | < 1 ms on ≥ 90 % of tracks |
+| **Loop drift per 4-bar loop** (primary; ≈ BPM ±0.015 at 128) | median 0.1 ms, tail unreported | ~~< 1 ms~~ < 2 ms on ≥ 90 % of tracks within ±1 BPM (owner 2026-11-06) |
 | grid jumps / min, music steady | 20.0 / 21.3 | ≤ 1 |
 | time to tempo lock | to report | reported (no target yet) |
 | detection cost | not measured | reported per minute of audio |
@@ -423,3 +423,8 @@ superseded note, a `docs/systems/beat-grid.md` card (via `/handoff`).
 - 2026-11-05 · slice 1 · verify 6 passed (189 tests) · /review (opus): 2 HIGH, 4 MEDIUM, 3 LOW, all fixed. Deviations / open:
   stop condition NOT met: |drift4| 32 bars after start p90 1.73 / 1.83 ms on tracks within ±1 BPM (16/19, 18/23 under 1 ms), all-track p90 dominated by 12 / 8 wrong tempo-class picks of the inducer (unchanged from baseline; not a tracker error) — owner decides; locked count 31/31 unchanged.
   Signatures beyond L3, the grid-reset fix (inducer + tracker reset) and the tuning (lags to 128 beats, 120 s envelope): commit body.
+- 2026-11-06 · slice 1 Chrome QA passed (Sunbeam, Laroz). Owner: loop-drift target is p90 < 2 ms (tracks within ±1 BPM; wrong
+  tempo-class picks are a separate BACKLOG item). Deviations / open: per-track beat-phase offset heard while synced (BACKLOG bug).
+- 2026-11-06 · slice 2 · verify 6 passed (213 tests) · /review (opus): 1 HIGH (chased master hint), 4 MEDIUM, 3 LOW; 7 fixed, 1 to owner.
+  Deviations / open: re-lock on period runs only (>2 %, envelope-supported, longer run when locked), phase via a sticky cluster; master hint,
+  grid applied on release, "1" cleared on re-lock (details + GUARDRAILS note: commit body). Open: owner decides on nudge vs near-tempo seek.

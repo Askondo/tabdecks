@@ -1,6 +1,17 @@
 import { MIN_CONFIDENCE, type TempoLock, type TrackerOutput } from '@/dsp/grid-tracker';
 import { ONSET_HOP, ONSET_LATENCY_S } from '@/dsp/onset-detect';
 
+/** What the detector knows that a sync-held (frozen) grid does not: nothing, a tempo that has been refined since
+ *  the grid was frozen, or a confirmed tempo/phase change waiting for the hold to end. */
+export type TempoHint = 'none' | 'refined' | 'changed';
+
+/** The tracker's tempo must differ from the frozen grid's by more than this fraction (relative) before the DJ is told
+ *  it was refined: below it a re-SYNC would not be audible within a loop. */
+export const REFINED_HINT_REL = 5e-4;
+
+/** …or its beats must sit further than this (seconds) from the frozen grid's: a phase the DJ can hear as a flam. */
+export const REFINED_HINT_PHASE_S = 0.02;
+
 export interface BeatGridState {
   /** Exact in auto mode and for tap; integer when typed or stepped with ±. */
   bpm: number | null;
@@ -23,6 +34,8 @@ export interface BeatGridState {
   /** The user's nudge on top of the detector anchor, samples (informational; 0 in manual mode, where a nudge
    *  moves the manual anchor itself). */
   userOffsetSamples: number;
+  /** Only ever non-'none' while the grid is sync-held (see `TempoHint`); cleared on release. */
+  tempoHint: TempoHint;
 }
 
 /**
@@ -48,6 +61,10 @@ export class BeatGrid {
    *  must not snap the anchor (or change BPM) under it, or the discrete anchor
    *  correction acts as a relay nonlinearity and the loop limit-cycles. */
   private syncHold = false;
+  private tempoHint: TempoHint = 'none';
+  /** The tracker's latest grid while held, applied the moment the hold ends (a quick release + re-SYNC then
+   *  already syncs on it instead of waiting for the next estimate). */
+  private pending: TrackerOutput | null = null;
 
   private phraseBars: number | null = null;
   private downbeatOffset: number | null = null;
@@ -70,7 +87,13 @@ export class BeatGrid {
       tempoLock: this.tempoLock,
       everLocked: this.everLocked,
       userOffsetSamples: this.userOffset,
+      tempoHint: this.tempoHint,
     };
+  }
+
+  /** True while the deck is PLL-slaved or chased (the detection driver holds its tracker in step). */
+  get isSyncHeld(): boolean {
+    return this.syncHold;
   }
 
   private get effectiveAnchor(): number | null {
@@ -81,7 +104,17 @@ export class BeatGrid {
    *  When held, auto-detection still tracks confidence but never moves the
    *  anchor or BPM — the PLL owns phase. */
   setSyncHold(on: boolean): void {
+    if (this.syncHold === on) return;
     this.syncHold = on;
+    if (on) return;
+    // The hold ended: the waiting grid applies now (nothing is synced to this deck any more) and the hint goes.
+    const waiting = this.pending;
+    this.pending = null;
+    const hinted = this.tempoHint !== 'none';
+    this.tempoHint = 'none';
+    this.pending = null;
+    if (waiting) this.updateFromTracker(waiting);
+    else if (hinted) this.onChange?.();
   }
 
   /** Store detected phrase length + downbeat (from src/dsp/phrase.ts). Frozen
@@ -108,9 +141,11 @@ export class BeatGrid {
    *
    * - Low confidence: decay the confidence, keep the grid.
    * - PLL-slaved (sync-held) with a grid: the loop owns phase. Track confidence only — a discrete anchor
-   *   or BPM change here would make the loop limit-cycle. The refined grid applies after release.
+   *   or BPM change here would make the loop limit-cycle. The refined grid applies after release; meanwhile
+   *   `tempoHint` tells the DJ that it exists (refined tempo, or a confirmed change).
    * - Otherwise adopt the tracker's period and anchor (frames → samples; the detector latency correction
-   *   is applied here, once).
+   *   is applied here, once). A re-lock (a confirmed change of tempo or phase) also drops the DJ's nudge:
+   *   it was made against the old material.
    */
   updateFromTracker(out: TrackerOutput): void {
     if (this.source === 'manual') return;
@@ -121,14 +156,33 @@ export class BeatGrid {
     }
     if (out.periodFrames === null || out.anchorFrame === null) return;
 
-    if (this.syncHold && this.bpm !== null) {
+    const trackerBpm = (60 * this.sampleRate) / (out.periodFrames * ONSET_HOP);
+    const trackerAnchor = out.anchorFrame * ONSET_HOP + ONSET_HOP / 2 - ONSET_LATENCY_S * this.sampleRate;
+    if (this.syncHold && this.bpm !== null && this.anchor !== null) {
       this.confidence = out.confidence;
+      this.pending = out;
+      const period = (60 / this.bpm) * this.sampleRate;
+      const d = trackerAnchor - this.anchor;
+      const phaseOff = Math.abs(d - Math.round(d / period) * period);
+      this.tempoHint = out.changeSuspected
+        ? 'changed'
+        : Math.abs(trackerBpm / this.bpm - 1) > REFINED_HINT_REL || phaseOff > REFINED_HINT_PHASE_S * this.sampleRate
+          ? 'refined'
+          : 'none';
       this.onChange?.();
       return;
     }
 
-    this.bpm = (60 * this.sampleRate) / (out.periodFrames * ONSET_HOP);
-    this.anchor = out.anchorFrame * ONSET_HOP + ONSET_HOP / 2 - ONSET_LATENCY_S * this.sampleRate;
+    this.bpm = trackerBpm;
+    this.anchor = trackerAnchor;
+    if (out.relocked) {
+      // New material: the nudge and the bar "1" belonged to the old lattice.
+      this.userOffset = 0;
+      this.downbeatOffset = null;
+      this.phraseBars = null;
+    }
+    this.tempoHint = 'none';
+    this.pending = null;
     this.confidence = out.confidence;
     this.tempoLock = out.lock;
     this.everLocked = true;
@@ -141,6 +195,8 @@ export class BeatGrid {
     if (this.source === 'manual') return;
     this.everLocked = false;
     this.tempoLock = 'searching';
+    this.tempoHint = 'none';
+    this.pending = null;
     this.bpm = null;
     this.anchor = null;
     this.userOffset = 0;
@@ -157,6 +213,8 @@ export class BeatGrid {
     this.bpm = Math.min(300, Math.max(30, opts?.exact ? bpm : Math.round(bpm)));
     this.anchor = anchor ?? this.effectiveAnchor ?? 0;
     this.userOffset = 0;
+    this.tempoHint = 'none';
+    this.pending = null;
     this.source = 'manual';
     this.onChange?.();
   }
@@ -172,6 +230,8 @@ export class BeatGrid {
     this.confidence = 0;
     this.everLocked = false;
     this.tempoLock = 'searching';
+    this.tempoHint = 'none';
+    this.pending = null;
     this.onAutoReset?.();
     this.onChange?.();
   }

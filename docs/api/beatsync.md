@@ -7,23 +7,33 @@ first enters timeshift.
 
 ## Beat grid (`src/audio/beatgrid.ts`)
 
-- State: `{ bpm: number|null, anchor: number|null, confidence: 0..1, source: 'auto'|'manual' }`.
-- `anchor` = absolute sample of a beat. `beatSamples = 60/bpm · sampleRate`.
-- Auto: `updateFromDetection(est, nowSample)` locks BPM on the first confident estimate and
-  then **freezes it** (only the anchor is phase-corrected, and only when drift > 30 ms);
-  confidence < 0.2 decays (grid kept). BPM only re-locks after `unlockBpmDetection()` (called
-  on a silence/gap unlock) or `clearManual()`. (A coherence-gated lock + ±4 %/≥5 s re-lock
-  latch — using `nowSample` — is a known TODO, deferred because it changes the contracted
-  freeze behavior the unit tests pin.) Manual: `setManualBpm`, `tap` (≥2 taps in 3 s),
-  `nudge(ms)`; `clearManual` resets to fresh auto. Manual confidence is reported as 1.
-- **Sync-hold (no anchor warping under the loop):** `setSyncHold(on)` freezes the grid while a
-  deck takes part in an active sync. When held, `updateFromDetection` updates confidence only —
-  never the anchor or BPM — so detection can't shift a phase the loop depends on (the 30 ms
-  anchor re-snap would otherwise act as a relay nonlinearity → square-wave limit cycle / a slave
-  chasing the master's phase jump). `SyncEngine.applyHolds()` (called on every `setEngaged`/
-  `setMaster`) holds a deck when it's an **engaged slave** (both engaged decks under a Link
+- State: `{ bpm, anchor, confidence, source: 'auto'|'manual', phraseBars, downbeatOffset, tempoLock,
+  everLocked, userOffsetSamples, tempoHint }`. `bpm` is exact in auto mode and for tap, integer when
+  typed or stepped with ±. `anchor` is the **effective** anchor (detector anchor + the user's nudge): all
+  grid math uses it. `beatSamples = 60/bpm · sampleRate`.
+- Auto: `updateFromTracker(out)` adopts the grid tracker's period and anchor (see Tempo detection; frames →
+  samples, with the detector latency correction applied here, once). Confidence below the minimum decays
+  (grid kept). `tempoLock` ('searching' → 'locked') drives the display only (dim whole BPM → two
+  decimals); `everLocked` ("had a confident estimate") is what the sync trust gate reads, and a tracker
+  re-lock never clears it. Manual: `setManualBpm`, `tap` (≥2 taps in 3 s, fractional), `nudge(ms)`;
+  `clearManual` resets to fresh auto and restarts tempo finding (`onAutoReset`). Manual confidence is
+  reported as 1.
+- **Nudge is a separate layer.** In auto mode `nudge` adds to `userOffsetSamples`, which detector updates
+  never overwrite; it is cleared by `clearManual` and when the tracker **re-locks** (a confirmed tempo
+  change: the nudge was made against the old material). In manual mode a nudge moves the manual anchor.
+- **Sync-hold (no anchor warping under the loop):** `setSyncHold(on)` freezes the detector layer while a
+  deck takes part in an active sync, searching or locked. When held, `updateFromTracker` updates
+  confidence and `tempoHint` only — never the anchor or BPM — so detection can't shift a phase the loop
+  depends on (a discrete anchor step acts as a relay nonlinearity → limit cycle / a slave chasing the
+  master's phase jump). The tracker keeps refining underneath; what it learns is reported, not applied:
+  `tempoHint` is `'refined'` (the tracker's tempo now differs audibly from the frozen grid: re-SYNC to
+  apply it) or `'changed'` (a confirmed tempo change is waiting: release SYNC to follow it); `SyncDiag`
+  carries it to the SyncScope. Release clears the hint and the next tracker update applies whatever was
+  waiting; nothing ever switches under a running PLL. `SyncEngine.applyHolds()` (called on every
+  `setEngaged`/`setMaster`) holds a deck when it's an **engaged slave** (both engaged decks under a Link
   master) **or the master deck while a slave is chasing it** — so neither the slave's nor the
-  reference's phase moves mid-sync.
+  reference's phase moves mid-sync. `DetectionDriver` mirrors the hold into the tracker
+  (`GridTracker.setHold`), so a held tracker never re-locks.
 - Math: `beatIndexAt(abs)`, `sampleAtBeat(i)`, `nearestBeat(abs)`,
   `nextBoundary(abs, quantumBeats)` (strictly after `abs`).
 
@@ -35,6 +45,20 @@ first enters timeshift.
   comb phase pick with **parabolic sub-frame interpolation** (fractional `anchorFrame`, so the
   phase isn't quantized to ±1 frame ≈ 10.7 ms). Confidence = peak-strength × peak-dominance.
   `estimate()` also reports the runner-up `altBpm`/`altScore` (octave/close-call diagnostics).
+- **Grid tracker** (`src/dsp/grid-tracker.ts`, fed by `DetectionDriver` with each estimate plus a
+  history of the onset envelope): turns the inducer's ~1 Hz readings into a grid that holds still.
+  *Exact period by repetition*: self-similarity of the envelope at whole-beat lags (up to 128 beats), so
+  the error divides by the lag; `tempoLock` becomes 'locked' once those refinements repeat. *Phase as a
+  robust average*: anchors projected onto the latest one, inliers around the cluster of the current
+  phase (a second cluster takes over only when it clearly outweighs it), expressed on the lattice of the
+  first observation so beat identity (and the downbeat offset) does not slide. *Change test*: an
+  observation whose period disagrees with the model is kept out of the model and collected into a run;
+  only a run of consecutive observations that agree with each other AND whose beats the envelope supports
+  better than the model's own beats re-locks the model, once (`relocked`), and a locked model needs a
+  longer run than a searching one. Phase alone never re-locks: on a steady grid the phase the inducer reads
+  moves with the instrumentation (breakdowns, new bass lines), and a real phase shift is followed by the
+  phase window anyway. While held (`setHold`) a confirmed run is only reported (`changeSuspected`).
+  Measured by `npm run detect:eval` (time to tempo lock, loop drift 32 bars after start, jumps per minute).
 - **Drop/gap handling:** the inducer tracks a rhythmical gap (≥1.5 s of no onsets vs a
   decaying flux peak). On gap-end it drops the stale window and re-locks from ~3 beats of the
   last tempo (`DetectionDriver` then estimates every peaks burst until re-locked, not the ~1 Hz
@@ -106,11 +130,13 @@ first enters timeshift.
 - **Diagnostics / SyncScope.** Each engaged-slave tick (including coast/low-confidence branches,
   where `errorBeats` is NaN and `coasting`/`inGap` say why) `update()` records a `SyncDiag`
   `{ masterBpm, deckBpm, ratio, errorBeats, errLp, integral, commandedRate, actualRate,
-  masterAnchor, deckAnchor, confidence, inGap, coasting }` into `SyncStatus.diag[deck]`. It rides
+  masterAnchor, deckAnchor, confidence, tempoHint, inGap, coasting }` into `SyncStatus.diag[deck]`. It rides
   the existing `syncChanged` event; the bridge rolls a ~15 s ring (`syncDiag[deck]`,
   `SYNC_DIAG_MAX`) and `dumpSyncTrace()` serializes it. `SyncScope.svelte` (header, toggleable)
   plots phase error (±0.02 b band), commanded-vs-actual rate over the `ratio` baseline, the
-  integral (windup), and anchor-jump / gap shading — the tool for diagnosing tempo fluctuation.
+  integral (windup), and anchor-jump / gap shading — the tool for diagnosing tempo fluctuation. When the
+  slave's `tempoHint` is set it also shows the hint line and lights the SCOPE button, so the DJ learns
+  that the frozen grid is behind what the detector knows without the grid ever moving.
 - **Detection trace.** Separately, `DeckTransport.onEstimate` emits a `GridDiag`
   `{ rawBpm, gridBpm, confidence, altBpm, altScore, anchorFrame }` whenever the inducer runs
   (raw, *before* the grid's lock/freeze), forwarded as the `gridEstimate` engine event and

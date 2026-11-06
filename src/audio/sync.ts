@@ -8,6 +8,7 @@ import {
   type PllState,
 } from '@/dsp/pll';
 import type { DeckId } from '@/messaging/protocol';
+import type { TempoHint } from './beatgrid';
 import type { DeckTransport } from './transport';
 
 /** One tick of loop telemetry for a slaved deck — drives the SyncScope panel. */
@@ -30,6 +31,11 @@ export interface SyncDiag {
   deckAnchor: number;
   /** Deck grid confidence (0..1). */
   confidence: number;
+  /** What the slave's detector knows that its frozen grid does not: a refined tempo (re-SYNC to apply it) or a
+   *  confirmed tempo/phase change (release SYNC to apply it). The grid never moves under the loop. */
+  tempoHint: TempoHint;
+  /** The same for the master deck, which is frozen too while a slave chases it ('none' under a Link master). */
+  masterTempoHint: TempoHint;
   /** In a rhythmical gap (drop/breakdown) — loop coasting. */
   inGap: boolean;
   /** True when the loop held rate this tick instead of correcting. */
@@ -197,6 +203,8 @@ export class SyncEngine {
     const masterGrid = this.masterClock?.grid();
     const masterState = this.masterClock?.position(ctxNow);
     if (!masterGrid || !masterState) return;
+    const masterTempoHint: TempoHint =
+      this.master === 'link' ? 'none' : this.transports[this.master].grid.state.tempoHint;
 
     for (const deck of ['A', 'B'] as DeckId[]) {
       if (!this.engaged[deck] || deck === this.master) {
@@ -226,6 +234,8 @@ export class SyncEngine {
         masterAnchor: masterGrid.anchor,
         deckAnchor: g.anchor,
         confidence: g.confidence,
+        tempoHint: g.tempoHint,
+        masterTempoHint,
       };
 
       // Trust gate: on weak grids, coast if BPM was previously locked (gap/drop),

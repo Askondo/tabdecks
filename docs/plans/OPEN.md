@@ -7,11 +7,11 @@ leave in the same `/session-end` (plan to [`done/`](done/)); never tick one here
 
 ## Active
 
-- [Better detection A: exact tempo, stable grid](2026-11-05-exact-tempo-stable-grid.md) · High · slice 1 done (loop-drift stop condition short, see Log), slice 2 next
+- [Better detection A: exact tempo, stable grid](2026-11-05-exact-tempo-stable-grid.md) · High · slice 2 done, QA + one decision (Log 2026-11-06), then slice 3
 
 ## Next up
 
-- QA slice 1 in Chrome (`docs/testing.md` row "Exact tempo"), decide on the loop-drift shortfall (Log), then `/clear` and `/slice docs/plans/2026-11-05-exact-tempo-stable-grid.md 2` (the grid holds still).
+- QA slice 2 (`docs/testing.md` row "Grid holds still"), decide on the nudge after a near-tempo seek (plan Log), then `/clear` and `/slice docs/plans/2026-11-05-exact-tempo-stable-grid.md 3` (needs the held-out tracks).
 
 ## Waiting on you
 

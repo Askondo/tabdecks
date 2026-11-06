@@ -83,8 +83,10 @@ export class DetectionDriver {
     if (this.statusCount % (ESTIMATE_EVERY_N_STATUS * 2) === 0) this.updatePhrase(written);
   }
 
-  /** Estimate → tracker (exact period, smooth phase) → grid. */
+  /** Estimate → tracker (exact period, smooth phase, change test) → grid. A sync-held deck keeps observing but
+   *  its tracker never re-locks: the PLL owns that deck's phase, so a confirmed change only becomes a hint. */
   private foldIntoGrid(est: TempoEstimate): void {
+    this.tracker.setHold(this.grid.isSyncHeld);
     const out = this.tracker.observe(
       {
         periodFrames: est.periodFrames ?? (60 * (this.sampleRate / ONSET_HOP)) / est.bpm,

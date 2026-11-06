@@ -79,21 +79,25 @@ describe('detection-driver', () => {
     expect(last.downbeatOffset).not.toBeNull(); // phrase path ran, not just tempo
   });
 
-  /** Feed `pcm` through a DeckTransport; `at(seconds, transport)` runs once when the live edge passes `seconds`. */
-  function play(pcm: Float32Array, at?: [number, (t: DeckTransport) => void]): { t: DeckTransport; states: { s: number; bpm: number | null; lock: string }[] } {
+  type Sample = { s: number; bpm: number | null; lock: string; hint: string };
+
+  /** Feed `pcm` through a DeckTransport; each `[seconds, fn]` runs once when the live edge passes `seconds`. */
+  function play(pcm: Float32Array, ...events: [number, (t: DeckTransport) => void][]): { t: DeckTransport; states: Sample[] } {
     const t = new DeckTransport({ sampleRate: SR } as unknown as AudioContext);
     const port = (t.node as unknown as FakeWorkletNode).port;
-    const states: { s: number; bpm: number | null; lock: string }[] = [];
-    let fired = false;
+    const states: Sample[] = [];
+    const fired = new Set<number>();
     for (const m of workletMessages(pcm, SR, { startSample: 0, durationS: pcm.length / SR })) {
       port.onmessage!({ data: m });
       if (m.type !== 'status') continue;
       const s = m.status.written / SR;
-      if (at && !fired && s >= at[0]) {
-        fired = true;
-        at[1](t);
-      }
-      states.push({ s, bpm: t.grid.state.bpm, lock: t.grid.state.tempoLock });
+      events.forEach(([at, fn], i) => {
+        if (fired.has(i) || s < at) return;
+        fired.add(i);
+        fn(t);
+      });
+      const g = t.grid.state;
+      states.push({ s, bpm: g.bpm, lock: g.tempoLock, hint: g.tempoHint });
     }
     return { t, states };
   }
@@ -117,5 +121,48 @@ describe('detection-driver', () => {
     const last = after.at(-1)!;
     expect(Math.abs(last.bpm! - 140)).toBeLessThan(0.05);
     expect(last.lock).toBe('locked');
+  });
+
+  /** 124 BPM for 45 s, then the source switches to 140 BPM (the next track autoplays): no reset, no AUTO press. */
+  function tempoChange(): Float32Array {
+    const both = new Float32Array(110 * SR);
+    track(124, 45, null, both, 0);
+    track(140, 65, null, both, 45);
+    return both;
+  }
+
+  it('a real tempo change re-locks once on its own, without AUTO', () => {
+    const { states } = play(tempoChange());
+    const before = states.filter((x) => x.s < 45).at(-1)!;
+    expect(before.lock).toBe('locked'); // precondition
+    expect(Math.abs(before.bpm! - 124)).toBeLessThan(0.05);
+
+    // One step from the old tempo to the new one (the BPM never creeps through intermediate values).
+    const bpms = states.filter((x) => x.bpm !== null).map((x) => x.bpm!);
+    const steps = bpms.slice(1).filter((b, i) => Math.abs(b - bpms[i]!) > 5).length;
+    expect(steps).toBe(1);
+    const stepAt = states.find((x) => x.bpm !== null && Math.abs(x.bpm - 140) < 5)!;
+    expect(stepAt.s).toBeLessThan(45 + 45); // bounded: window turnover + the run a locked model needs
+
+    const last = states.at(-1)!;
+    expect(Math.abs(last.bpm! - 140)).toBeLessThan(0.1);
+    expect(last.lock).toBe('locked');
+  });
+
+  it('while sync-held a tempo change is only a hint and the grid stays; after release the grid follows', () => {
+    const hold = (t: DeckTransport) => t.grid.setSyncHold(true);
+    const release = (t: DeckTransport) => t.grid.setSyncHold(false);
+    const { states } = play(tempoChange(), [50, hold], [100, release]);
+
+    const heldPart = states.filter((x) => x.s > 50 && x.s < 100);
+    expect(heldPart.every((x) => Math.abs(x.bpm! - 124) < 0.05)).toBe(true); // the PLL's grid never moved
+    expect(heldPart.some((x) => x.hint === 'changed')).toBe(true); // …but the DJ was told
+    expect(heldPart.at(-1)!.hint).toBe('changed');
+
+    const after = states.filter((x) => x.s > 100.5);
+    expect(after.at(0)!.hint).toBe('none'); // release clears the hint at once
+    // The waiting change applies on the first estimate after release (about one per second).
+    const firstAfter = states.find((x) => x.s > 101.5)!;
+    expect(Math.abs(firstAfter.bpm! - 140)).toBeLessThan(5);
   });
 });

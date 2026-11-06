@@ -11,8 +11,14 @@
 //     with the current period, give the beat phase; outliers (a fill, an octave flip) fall outside the
 //     inlier band and are ignored, so the phase does not hop between estimates.
 //
-// Slice 1 scope: estimator + lock state. A confirmed tempo change is not detected yet; observations whose
-// period disagrees with the model are ignored (counted in `rejected`).
+// A third idea keeps the grid still and still lets it move when the music really changes:
+//  3. Change test: an observation whose period disagrees with the model is kept OUT of the model and collected
+//     into a run. Only a run of consecutive observations that disagree with the model AND agree with each other
+//     (one new tempo, not a fill, an octave flip or a gap) AND whose beats the onset envelope supports better
+//     than the model's own beats re-locks the model, once, to the run. A locked model needs a longer run than a
+//     searching one. Phase alone never re-locks: the phase the inducer reads moves with the instrumentation on a
+//     steady grid (a breakdown, a new bass line), and a real phase shift is followed by the phase window anyway.
+//     While the deck is held (sync) the run is only reported (`changeSuspected`), never applied.
 
 export type TempoLock = 'searching' | 'locked';
 
@@ -32,8 +38,11 @@ export interface TrackerOutput {
   lock: TempoLock;
   periodFrames: number | null;
   anchorFrame: number | null;
-  /** True on the one update where a confirmed change re-locked the model (never in slice 1). */
+  /** True on the one update where a confirmed change re-locked the model to a new tempo or phase. */
   relocked: boolean;
+  /** A confirmed change is waiting because the tracker is held (`setHold`); false otherwise. Clears as soon as
+   *  an observation agrees with the model again. */
+  changeSuspected: boolean;
   /** Spread (std) of the last refined periods, frames: an empirical repeatability, not a formal standard error
    *  (name kept from the plan's L3 signature). Drives "locked"; null until enough refinements. */
   periodStdErr: number | null;
@@ -196,8 +205,22 @@ export function refinePeriod(
 export interface GridTrackerConfig {
   /** Observations kept for the phase average. */
   windowObservations: number;
-  /** Observations whose period differs from the model by more than this fraction are ignored. */
-  periodRejectFrac: number;
+  /** An observation whose period differs from the model by more than this fraction disagrees with it. (Phase alone
+   *  never does: on a steady grid the inducer's phase moves with the instrumentation, and a real shift is followed
+   *  by the phase window anyway.) */
+  changePeriodFrac: number;
+  /** Consecutive disagreeing observations that confirm a change while the model is still searching … */
+  changeObservations: number;
+  /** … and while it is locked (an exact model needs more evidence to be given up). */
+  changeObservationsLocked: number;
+  /** … provided they agree with each other: periods within this fraction of the run's median … */
+  runPeriodFrac: number;
+  /** … and each phase within this (seconds) of the previous observation's beats. */
+  runPhaseSeconds: number;
+  /** Recent beats over which the envelope is compared at the run's beats and at the model's beats … */
+  supportBeats: number;
+  /** … the run's beats must carry at least this many times the model's onset energy. */
+  supportRatio: number;
   /** Refinements below this self-similarity are ignored. */
   minRefineQuality: number;
   /** A refinement more than this fraction away from the period it started from is ignored. */
@@ -212,11 +235,19 @@ export interface GridTrackerConfig {
   lockRelStd: number;
   /** Anchors this close to the median phase (seconds) take part in the phase average. */
   inlierSeconds: number;
+  /** Another cluster of anchors takes over the phase only when it outweighs the one around the current phase by this factor. */
+  phaseSwitchRatio: number;
 }
 
 export const DEFAULT_TRACKER_CONFIG: GridTrackerConfig = {
   windowObservations: 48,
-  periodRejectFrac: 0.04,
+  changePeriodFrac: 0.02,
+  changeObservations: 6,
+  changeObservationsLocked: 16,
+  runPeriodFrac: 0.004,
+  runPhaseSeconds: 0.03,
+  supportBeats: 8,
+  supportRatio: 1.5,
   minRefineQuality: 0.1,
   maxRefineJumpFrac: 0.01,
   refineWindow: 8,
@@ -224,6 +255,7 @@ export const DEFAULT_TRACKER_CONFIG: GridTrackerConfig = {
   lockMinLagBeats: 16,
   lockRelStd: 3e-4,
   inlierSeconds: 0.03,
+  phaseSwitchRatio: 1.5,
 };
 
 interface Anchor {
@@ -231,23 +263,54 @@ interface Anchor {
   w: number;
 }
 
+interface RunObservation {
+  p: number;
+  a: number;
+  w: number;
+}
+
 export class GridTracker {
   private readonly cfg: GridTrackerConfig;
   private period: number | null = null;
   private origin: number | null = null;
+  /** Output anchor: the model's beat on the lattice of the first observation (stable beat identity). */
   private anchor: number | null = null;
+  /** The model's beat nearest the newest observation (live edge): where the next observation is judged. */
+  private live: number | null = null;
   private lock: TempoLock = 'searching';
   private readonly anchors: Anchor[] = [];
   private readonly obsPeriods: number[] = [];
   private readonly refined: { p: number; w: number }[] = [];
+  /** Consecutive observations that disagree with the model and with each other (see the change test above). */
+  private readonly run: RunObservation[] = [];
+  private held = false;
+  /** A run that is long enough, coherent and supported by the envelope is waiting (held). */
+  private suspected = false;
   private lastLag = 0;
   private stdErr: number | null = null;
-  /** Observations ignored: non-finite input, or a period far from the model. Diagnostics. */
+  /** Non-finite observations. Diagnostics. */
   ignored = 0;
+  /** Observations kept out of the model because they disagree with it (they may still add up to a re-lock). */
   rejected = 0;
+  /** Confirmed changes applied. Diagnostics. */
+  relocks = 0;
+  /** Long coherent runs the envelope did not support (a steady grid whose inducer phase moved). Diagnostics. */
+  unsupported = 0;
+  /** Candidate / model onset energy of the last long run (`supportRatio` decides). Diagnostics. */
+  lastSupport = 0;
 
   constructor(readonly frameRate: number, cfg: Partial<GridTrackerConfig> = {}) {
     this.cfg = { ...DEFAULT_TRACKER_CONFIG, ...cfg };
+  }
+
+  /** Hold: keep observing for the change test but never re-lock (a sync-held deck whose grid the PLL depends on). */
+  setHold(on: boolean): void {
+    this.held = on;
+  }
+
+  /** A confirmed change is waiting for the hold to end. */
+  get changeSuspected(): boolean {
+    return this.suspected;
   }
 
   observe(obs: BeatObservation, env: EnvelopeView): TrackerOutput {
@@ -257,9 +320,17 @@ export class GridTracker {
       return this.output(Number.isFinite(C) ? C : 0);
     }
     if (C < MIN_CONFIDENCE) return this.output(C);
-    if (this.period !== null && Math.abs(P / this.period - 1) > this.cfg.periodRejectFrac) {
-      this.rejected++;
-      return this.output(C);
+    if (this.period !== null) {
+      if (this.disagrees(P)) {
+        this.rejected++;
+        this.collect({ p: P, a: A, w: C });
+        const needed = this.lock === 'locked' ? this.cfg.changeObservationsLocked : this.cfg.changeObservations;
+        this.suspected = this.run.length >= needed && this.supported(env);
+        if (this.suspected && !this.held) return this.relock(C);
+        return this.output(C);
+      }
+      this.run.length = 0; // the model explains this observation again: whatever disagreed was not a change
+      this.suspected = false;
     }
 
     push(this.obsPeriods, P, this.cfg.refineWindow);
@@ -286,13 +357,30 @@ export class GridTracker {
     } else {
       this.period = mean(this.obsPeriods);
     }
-    const period = this.period;
-
-    // Phase: project every stored anchor onto the current model's beat nearest the newest observation, take
-    // the circular centre of those offsets (so a cluster near ±period/2 is not split by the wrap), then the
-    // weighted mean of the inliers around their median. No inliers → keep the model's phase.
     push(this.anchors, { frame: A, w: C }, this.cfg.windowObservations);
-    const phaseRef = this.anchor === null ? A : this.anchor + Math.round((A - this.anchor) / period) * period;
+    this.updatePhase(A);
+
+    this.stdErr = this.refined.length >= 3 ? std(this.refined.map((r) => r.p)) : null;
+    if (
+      this.lock === 'searching' &&
+      this.refined.length >= this.cfg.lockMinRefines &&
+      this.lastLag >= this.cfg.lockMinLagBeats &&
+      this.stdErr !== null &&
+      this.stdErr / this.period <= this.cfg.lockRelStd
+    ) {
+      this.lock = 'locked';
+    }
+    return this.output(C);
+  }
+
+  /**
+   * Phase: project every stored anchor onto the current model's beat nearest the newest observation, take the
+   * circular centre of those offsets (so a cluster near ±period/2 is not split by the wrap), then the weighted
+   * mean of the inliers around their median. No inliers → keep the model's phase.
+   */
+  private updatePhase(newest: number): void {
+    const period = this.period!;
+    const phaseRef = this.live === null ? newest : this.live + Math.round((newest - this.live) / period) * period;
     const raw = this.anchors.map((a) => wrap(a.frame - phaseRef, period));
     let cx = 0;
     let cy = 0;
@@ -305,52 +393,137 @@ export class GridTracker {
     const offs = raw.map((o) => centre + wrap(o - centre, period));
     const med = median(offs);
     const tol = this.cfg.inlierSeconds * this.frameRate;
+    // Two clusters of anchors (the kick and an off-beat element) can carry about the same weight, and the median
+    // then hops between them. So the model keeps following the cluster around its previous phase (offset 0 here)
+    // until another cluster outweighs it by `phaseSwitchRatio`.
+    let wPrev = 0;
+    let wMed = 0;
+    for (let i = 0; i < offs.length; i++) {
+      if (Math.abs(raw[i]!) <= tol) wPrev += this.anchors[i]!.w;
+      if (Math.abs(offs[i]! - med) <= tol) wMed += this.anchors[i]!.w;
+    }
+    const followPrev = this.live !== null && wPrev > 0 && wMed <= this.cfg.phaseSwitchRatio * wPrev;
+    const values = followPrev ? raw : offs;
+    const around = followPrev ? 0 : med;
     let sw = 0;
     let so = 0;
-    for (let i = 0; i < offs.length; i++) {
-      if (Math.abs(offs[i]! - med) > tol) continue;
+    for (let i = 0; i < values.length; i++) {
+      if (Math.abs(values[i]! - around) > tol) continue;
       sw += this.anchors[i]!.w;
-      so += this.anchors[i]!.w * offs[i]!;
+      so += this.anchors[i]!.w * values[i]!;
     }
-    const latestModel = phaseRef + (sw > 0 ? so / sw : 0);
+    this.live = phaseRef + (sw > 0 ? so / sw : 0);
     // Express it on the lattice of the first observation so the beat identity (and with it the
     // downbeat offset) does not slide as time passes.
-    const kRef = Math.round((latestModel - this.origin!) / period);
-    this.anchor = latestModel - kRef * period;
+    const kRef = Math.round((this.live - this.origin!) / period);
+    this.anchor = this.live - kRef * period;
+  }
 
-    this.stdErr = this.refined.length >= 3 ? std(this.refined.map((r) => r.p)) : null;
-    if (
-      this.lock === 'searching' &&
-      this.refined.length >= this.cfg.lockMinRefines &&
-      this.lastLag >= this.cfg.lockMinLagBeats &&
-      this.stdErr !== null &&
-      this.stdErr / period <= this.cfg.lockRelStd
-    ) {
-      this.lock = 'locked';
+  /** Does this observation's period disagree with the model's? */
+  private disagrees(P: number): boolean {
+    return Math.abs(P / this.period! - 1) > this.cfg.changePeriodFrac;
+  }
+
+  /** Add a disagreeing observation to the run; one that does not fit the run starts a new run. */
+  private collect(o: RunObservation): void {
+    const run = this.run;
+    if (run.length) {
+      const pMed = median(run.map((r) => r.p));
+      const fits =
+        Math.abs(o.p / pMed - 1) <= this.cfg.runPeriodFrac &&
+        Math.abs(wrap(o.a - run[run.length - 1]!.a, pMed)) <= this.cfg.runPhaseSeconds * this.frameRate;
+      if (!fits) run.length = 0;
     }
-    return this.output(C);
+    run.push(o);
+    if (run.length > 2 * this.cfg.changeObservationsLocked) run.shift();
+  }
+
+  /** Does the recent envelope carry clearly more onset energy on the run's beats than on the model's beats? */
+  private supported(env: EnvelopeView): boolean {
+    const run = this.run;
+    const pRun = median(run.map((r) => r.p));
+    const aRun = run[run.length - 1]!.a;
+    const n = this.cfg.supportBeats;
+    const last = env.lastFrame;
+    const span = Math.ceil(n * Math.max(pRun, this.period!)) + 3;
+    const seg = env.read(last - span, last);
+    if (!seg) return false;
+    const base = last - span;
+    // Mean of the envelope's local maximum (±1 frame: the beats are fractional) over the beats going back from x0.
+    const energy = (x0: number, p: number): number => {
+      let sum = 0;
+      let cnt = 0;
+      for (let k = 0; k < n; k++) {
+        const i = Math.round(x0 - k * p) - base;
+        if (i < 1 || i >= seg.length - 1) continue;
+        sum += Math.max(seg[i - 1]!, seg[i]!, seg[i + 1]!);
+        cnt++;
+      }
+      return cnt >= n / 2 ? sum / cnt : NaN;
+    };
+    const modelBeat = this.live! + Math.round((aRun - this.live!) / this.period!) * this.period!;
+    const sRun = energy(aRun, pRun);
+    const sModel = energy(modelBeat, this.period!);
+    if (!(sRun >= 0) || !(sModel >= 0)) {
+      this.unsupported++; // too few of the beats fall inside the history: no evidence either way
+      return false;
+    }
+    this.lastSupport = sModel > 0 ? sRun / sModel : sRun > 0 ? Infinity : 0;
+    const ok = sRun > 0 && sRun >= this.cfg.supportRatio * sModel;
+    if (!ok) this.unsupported++;
+    return ok;
+  }
+
+  /** The run is a confirmed change: restart the model from it, once. The refined periods and the lock belong to
+   *  the old material and are dropped; the new model has to earn its lock like a fresh one. */
+  private relock(confidence: number): TrackerOutput {
+    const run = this.run;
+    this.period = median(run.map((r) => r.p));
+    this.origin = run[run.length - 1]!.a;
+    this.live = null;
+    this.anchor = null;
+    this.anchors.length = 0;
+    for (const r of run) push(this.anchors, { frame: r.a, w: r.w }, this.cfg.windowObservations);
+    this.obsPeriods.length = 0;
+    for (const r of run) push(this.obsPeriods, r.p, this.cfg.refineWindow);
+    this.refined.length = 0;
+    this.lastLag = 0;
+    this.stdErr = null;
+    this.lock = 'searching';
+    this.run.length = 0;
+    this.suspected = false;
+    this.relocks++;
+    this.updatePhase(this.origin);
+    return this.output(confidence, true);
   }
 
   reset(): void {
     this.period = null;
     this.origin = null;
     this.anchor = null;
+    this.live = null;
     this.lock = 'searching';
     this.anchors.length = 0;
     this.obsPeriods.length = 0;
     this.refined.length = 0;
+    this.run.length = 0;
+    this.suspected = false;
     this.lastLag = 0;
     this.stdErr = null;
     this.ignored = 0;
     this.rejected = 0;
+    this.relocks = 0;
+    this.unsupported = 0;
+    this.lastSupport = 0;
   }
 
-  private output(confidence: number): TrackerOutput {
+  private output(confidence: number, relocked = false): TrackerOutput {
     return {
       lock: this.lock,
       periodFrames: this.period,
       anchorFrame: this.anchor,
-      relocked: false,
+      relocked,
+      changeSuspected: this.changeSuspected,
       periodStdErr: this.stdErr,
       confidence,
     };

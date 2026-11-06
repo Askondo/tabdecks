@@ -105,8 +105,8 @@ export class EngineBridge {
     B: initialTransport(),
   });
   grids = $state<Record<DeckId, BeatGridState>>({
-    A: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null, tempoLock: 'searching', everLocked: false, userOffsetSamples: 0 },
-    B: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null, tempoLock: 'searching', everLocked: false, userOffsetSamples: 0 },
+    A: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null, tempoLock: 'searching', everLocked: false, userOffsetSamples: 0, tempoHint: 'none' },
+    B: { bpm: null, anchor: null, confidence: 0, source: 'auto', phraseBars: null, downbeatOffset: null, tempoLock: 'searching', everLocked: false, userOffsetSamples: 0, tempoHint: 'none' },
   });
   crossfade = $state(0.5);
   xfAssign = $state<Record<DeckId, XfAssign>>({ A: 'thru', B: 'thru' });

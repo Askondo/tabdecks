@@ -31,6 +31,10 @@ run `/feature` first; no tag = Low tier, just do it.
   with an active stream" · Low · [QA](../testing.md) §3
 - Quantize ON: STUTTER flickers before the downbeat, armed colour shows only briefly on the playhead · Low · [QA](../testing.md) §3b
 - Quantized waveform-click jump not tight, sometimes glitches · Low · [QA](../testing.md) §3b
+- Per-track beat-phase offset: grid sits early on some tracks, late on others vs the kick (eval median Sunbeam −9 ms,
+  Laroz +3 ms), so synced decks are audibly apart while the UI shows in phase (QA 2026-11-06) · Moderate · [QA](../testing.md)
+- Inducer picks the wrong tempo class (e.g. 3:2); since slice 2 the tracker re-locks out of most (2 / 4 of 31 dev tracks left),
+  but a few hard tracks flip into a wrong class late · High · needs plan · [plan A Log](2026-11-05-exact-tempo-stable-grid.md)
 - SYNC PHASE doesn't align, LOOP off-grid, phase meter jumps: downbeat-driven; re-test after better detection ·
   revisit trigger: detection plan done · [QA](../testing.md) §3b
 
