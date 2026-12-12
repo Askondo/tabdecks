@@ -1,0 +1,29 @@
+{
+  "agent": "plan-reviewer",
+  "prompt": "Review this plan for correctness issues. Plan file: docs/evals/plan-reviewer/planted-defects.md\nMode: full. Check every file reference, API claim, boundary rule, tier, slice shape, test mapping and approval against the repo and docs, as your instructions describe.",
+  "findings": {
+    "phantom file": [
+      "beat_memory"
+    ],
+    "wrong tier (contract change marked Moderate)": [
+      "high"
+    ],
+    "horizontal slicing": [
+      "horizontal",
+      "vertical"
+    ],
+    "open approval under verified": [
+      "q2",
+      "approval"
+    ],
+    "dependency without ADR": [
+      "idb-keyval-plus",
+      "adr"
+    ],
+    "acceptance criterion not mapped to an automated test": [
+      "manual",
+      "test"
+    ]
+  },
+  "min_recall": 0.8
+}

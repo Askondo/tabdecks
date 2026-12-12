@@ -36,3 +36,6 @@ debug.png
 
 # Local test audio + Traktor ground truth (copyrighted, never commit)
 test-data/
+
+# Workflow eval runs (tools/run_evals.py)
+docs/evals/*/last_output.txt

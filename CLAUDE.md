@@ -83,6 +83,12 @@ Machine paths in `tools/dev.local.cfg` (gitignored — copy from `.example`).
 6. **Escaped bug → `/postmortem`**, which adds the smallest durable guardrail (test, boundary rule, doc, rule line).
 
 High tier = audio graph topology, the worklet and its port protocol, capture, message protocol, settings schema, sync/PLL, Link bridge, new entrypoint. Permissions/manifest, store, payments and legal are **Critical**: the human decides.
+- **Unknown feasibility → `/spike`** (time-boxed, throwaway branch; the finding goes into the plan). **Tier by triggers,
+  not importance** (WORKFLOW §4). **Gates** (WORKFLOW §11): a Stop hook and pre-commit run `npm run verify:fast`; CI scans
+  for secrets. Eight-week review: `python tools/workflow_stats.py`; after editing an agent: `python tools/run_evals.py`.
+- **Habits** (`.claude/rules/agent-habits.md`, always loaded): smallest complete change, evidence before claims, check
+  review findings before acting. Unknown cause → `/debug` before any fix. `/grill` stress-tests an idea; `/wait-what`
+  re-explains the last reply in plain prose.
 
 ## Architecture Reference
 
@@ -149,6 +155,8 @@ The `caveman` plugin makes replies terse by default (`.caveman.json`), subagents
 
 ## Context hygiene
 
+- One slice or task per session: 96% of tokens are the conversation re-read every turn (WORKFLOW §5). The
+  `context_guard` hook reminds past ~120k tokens.
 - Plan sessions and execute sessions are separate. `/clear` between them and feed only the plan file.
 - Use subagents for sweeps (Explore, `api-docs-reader`) so file dumps stay out of the main context.
 - `Grep` with `files_with_matches` first, then `Read` with `offset`/`limit`. Read a system card before its code. No recursive directory listings.

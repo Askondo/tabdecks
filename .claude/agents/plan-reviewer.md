@@ -37,6 +37,8 @@ nothing. Confirm with Grep/Read before citing anything; if the call fails, use G
 2. **Tier**: does the plan touch the audio graph topology, the worklet or its port protocol, capture,
    the runtime message protocol, the settings schema, sync/PLL, the Link bridge or a new entrypoint?
    Then it is High, whatever it claims. Permissions or the manifest: Critical.
+   The reverse too: a plan claiming High that names none of these triggers is over-tiered; say so (MEDIUM) and
+   suggest a Moderate brief.
 3. **File references**: every existing file/class/function named exists where claimed (Glob/Grep).
    New files sit in the right folder (`src/dsp` pure, `src/audio` graph, `src/lib` UI). If the prompt
    has a `Plan lint:` block, don't re-check that the files on its `PATHS` line exist (the lint did);

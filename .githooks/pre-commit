@@ -1,0 +1,5 @@
+#!/bin/sh
+# Blocks a commit while the fast checks are red. Versioned here; installed by copying (not core.hooksPath, which
+# would switch off other hooks in .git/hooks such as Git LFS):
+#   cp .githooks/pre-commit .git/hooks/pre-commit
+exec npm run verify:fast

@@ -68,6 +68,11 @@ start the next level until they are answered. **Moderate** tier is a **brief**: 
 levels short, written in one go, with one approval stop for the whole brief (under the Moderate
 plan-size budget, §4). Levels are never skipped for tier ≥ Moderate.
 
+**Spike track.** When the open question is "can this work at all?" (an engine or platform behaviour, a perf
+ceiling, a feel), don't plan around a guess: `/spike <question>`. Time-boxed, on a throwaway branch or worktree,
+never merged; it ends with a short finding written into the plan or idea file it serves. `/verify-plan` can send an
+uncertain part to a spike instead of another review round.
+
 **Fix track.** A bug from QA or a review that stays inside the current contracts (no new runtime
 message, worklet port message, settings field, graph topology change or permission) gets no plan:
 its BACKLOG line → `/slice fix <line>` → a failing test first (where the bug is testable in node:
@@ -134,6 +139,11 @@ always finds something. So the loop is bounded and the human decides when it end
 
 When unsure, pick the higher tier. A plan can downgrade its own tier only with a written reason.
 
+**Calibrate the tier by its triggers, not by importance** (evidence review 2026-12-12). High needs one of the High
+triggers above, named in the header's `why:`. Here 2 of 2 reviewed plans were High, at
+~100–300k review tokens each; across Graveworks, Deathzone and TabDecks it was 49 of 59. Work inside one system
+that adds no contract is a Moderate brief, even when it matters a lot. `plan-reviewer` now flags over-tiered plans.
+
 **Plan budgets** (escalation points, not a reason to skip a check). Plan size excludes the Log;
 review tokens count every `/verify-plan` round. An oversize plan is split or trimmed before review.
 Past the review budget no further round runs without the human (accept, split, prototype or
@@ -162,6 +172,13 @@ Long mixed sessions balloon past 150k tokens and anchor on early guesses.
 | Execute (fresh, `/clear`) | "Execute slice N of `docs/plans/<file>`" → `/slice` | Green `npm run verify`, `/review` clean, commit, **stop** |
 | Review | `/review` spawns a fresh-context agent automatically | Findings list |
 | Debug / incident | Symptom + `docs/GUARDRAILS.md` + relevant system card | Root cause, fix, `/postmortem` |
+
+**Session size** (evidence review 2026-12-12). 96% of all tokens were cache reads: the conversation re-read every
+turn. Sessions over 20M tokens carried 100% (one 43M-token session) of this repo's usage, and some ran 20–48 hours. One slice or task
+per session, `/clear` between them; the `context_guard` hook reminds past ~120k tokens of context.
+
+**Parallel work.** Independent slices or spikes can run at the same time in separate git worktrees, one session each.
+Never two sessions on the same files; merge one at a time, each with green checks.
 
 Every session opens with `/session-start` (where things stand, what to run first) and, if it changed
 code or decisions, closes with `/session-end`.
@@ -238,3 +255,22 @@ next change keeps getting harder, stop adding features and schedule a simplifica
   `plans/done/`); anything longer than 2 lines goes to an idea file or the plan and is linked.
 - A control loop "fixed" with a slew limit or deadband (GUARDRAILS 2026-06-13): use a real loop filter
   and prove it with a closed-loop test.
+- Every plan marked High "because it matters" (tier inflation, §4), and day-long sessions (§5).
+
+## 11. Enforcement (gates over prompts)
+
+Rules that can be checked automatically are, so they hold even when an instruction is missed (evidence review
+2026-12-12):
+
+| Gate | Where | Blocks |
+|---|---|---|
+| Stop hook | `.claude/hooks/stop_check.*` | The agent ending a turn with `npm run verify:fast` red on uncommitted changes |
+| pre-commit | `.githooks/pre-commit`, installed with `cp .githooks/pre-commit .git/hooks/` | A commit with fast checks red |
+| Context guard | `.claude/hooks/context_guard.*` | Nothing; reminds to `/clear` past ~120k context tokens |
+| Secret scan | gitleaks in GitHub Actions | A push that leaks a key or token |
+| Dependabot | `.github/dependabot.yml` | Stale actions and packages (updates still go through the normal checks) |
+| Agent evals | `python tools/run_evals.py` (costs tokens; after editing an agent, and at the eight-week review) | A `plan-reviewer` that stops catching the planted defects in `docs/evals/` |
+
+The eight-week evidence review runs `python tools/workflow_stats.py` (commit mix, fix share, plan review rounds and
+tokens, session token use). Keep `cleanupPeriodDays` at 120 in `~/.claude/settings.json` so sessions stay countable.
+
